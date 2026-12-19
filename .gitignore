@@ -2,6 +2,7 @@
 /.deps/
 /artifacts/
 /outputs/
+target/
 /docs/COMPANION-ACCEPTANCE.md
 /docs/DESKTOP-IMPROVEMENTS-ACCEPTANCE.md
 /docs/INSTALLED-ACCEPTANCE.md

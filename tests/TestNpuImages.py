@@ -37,6 +37,20 @@ for device in ["CPU", "NPU"]:
     print(json.dumps(result, ensure_ascii=False), flush=True)
     for line in expected:
         assert line in result["text"], f"{device} OCR missed generated text: {line}"
+    # A cropped title used to be stretched vertically into the square model.
+    # Keep the origin away from the sample centre to catch offset errors too.
+    report[device]["aspectCases"] = {}
+    for name, height, top in [("wide", 210, 60), ("tall", 1800, 1130)]:
+        title = Image.new("RGB", (800, height), "white")
+        ink = ImageDraw.Draw(title)
+        face = ImageFont.truetype("C:/Windows/Fonts/arialbd.ttf", 72)
+        ink.text((100, top), "PRISMGLASS", fill="black", font=face)
+        a, b, c, d = ink.textbbox((100, top), "PRISMGLASS", font=face)
+        readout = engine.ocr(np.array(title))
+        assert readout["text"].strip().upper() == "PRISMGLASS", (device, name, readout["text"])
+        x, y = np.array(readout["lines"][0]["box"]).T
+        assert x.min() < (a + c) / 2 < x.max() and y.min() < (b + d) / 2 < y.max(), (device, name)
+        report[device]["aspectCases"][name] = readout
 enhanced, bicubic, elapsed = engine.enhance(source)
 cv2.imwrite(str(args.output / "enhanced-npu.png"), enhanced)
 cv2.imwrite(str(args.output / "bicubic.png"), bicubic)

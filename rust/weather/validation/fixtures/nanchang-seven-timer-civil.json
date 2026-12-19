@@ -1,0 +1,7 @@
+{"product":"civil","init":"2026112100","dataseries":[
+  {"timepoint":3,"temp2m":13,"weather":"clearday"},
+  {"timepoint":6,"temp2m":16,"weather":"clearday"},
+  {"timepoint":15,"temp2m":10,"weather":"clearnight"},
+  {"timepoint":18,"temp2m":9,"weather":"clearnight"},
+  {"timepoint":24,"temp2m":9,"weather":"clearday"}
+]}

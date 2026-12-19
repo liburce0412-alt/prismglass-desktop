@@ -1,0 +1,29 @@
+GeoNames China city catalogue
+
+The city directory src/LiquidDesktop/WeatherCities.zh-CN.tsv is an adapted subset
+of GeoNames data, licensed under Creative Commons Attribution 4.0 International.
+
+Attribution: GeoNames contributors, https://www.geonames.org/
+License: https://creativecommons.org/licenses/by/4.0/
+Gazetteer documentation: https://download.geonames.org/export/dump/readme.txt
+
+Source archives (2026-11-21 snapshots)
+https://download.geonames.org/export/dump/CN.zip
+https://download.geonames.org/export/dump/alternatenames/CN.zip
+
+PrismGlass selected national, provincial and prefectural seats (PPLC, PPLA and
+PPLA2), plus populated places with at least 100,000 people whose Chinese names
+match their prefecture's name. The subset uses Simplified Chinese variants
+from current name records, joins province labels by administrative code, omits
+village and district labels, and retains the highest-ranked seat for duplicate
+city names in the same province. The Hohhot, Shenzhen and Urumqi display names
+were normalized to conventional names present in the source records.
+
+Columns are Chinese city name, Chinese province name, English search name,
+latitude, longitude and GeoNames identifier. Coordinates are the selected
+populated place's WGS84 point. View the original entry at
+https://www.geonames.org/<identifier>. The original archives are not bundled.
+
+The data is supplied as is, without warranty of accuracy, timeliness or
+completeness. The application contains a city-level selection, and other
+places can be searched through the online geocoder.

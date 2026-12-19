@@ -62,9 +62,28 @@
     result.key = custom ? custom.id : baseKey; result.baseKey = baseKey; result.customized = changed; result.legacy = baseKey === 'I' && !changed;
     if (result.tintMin > result.tintMax) { var lower = result.tintMax; result.tintMax = result.tintMin; result.tintMin = lower; }
     if (custom && typeof custom.name === 'string' && custom.name.trim()) result.name = custom.name.trim().slice(0, 48);
+    if (custom && custom.model === 'serpantinum') result.model = 'serpantinum';
     result.tint = [result.tintR, result.tintG, result.tintB, result.tintOpacity];
     return result;
   }
-  Object.defineProperties(materials, { ranges: { value: ranges }, resolve: { value: resolve }, normalizeOverrides: { value: normalizeOverrides } });
+  // Desktop text panels and the embedded material editor share these taps and
+  // the same luminance targets as optical.hlsl. Coordinates here are in DIPs.
+  var textSurfaceShader = `
+vec3 pgSample(vec2 at){return texture2D(scene,clamp(at,vec2(0.),vec2(1.))).rgb;}
+vec3 pgTextSurface(vec3 c,vec2 at,vec2 extent,float depthDip,float spread,float strength,float night){
+  vec2 tap=vec2(3.234,1.339);
+  vec2 a=tap/extent,b=vec2(-tap.y,tap.x)/extent;
+  vec3 soft=(pgSample(at+a)+pgSample(at-a)+pgSample(at+b)+pgSample(at-b))*.25;
+  float weight=clamp(.62-.28*spread,.32,.62)*strength*smoothstep(0.,7.,depthDip);
+  c=clamp(mix(c,soft,weight),0.,1.);
+  float y=dot(c,vec3(.2126,.7152,.0722));
+  float face=.44+.56*smoothstep(.1,6.,depthDip);
+  if(night>.5)return mix(c,vec3(.04,.074,.13),face*clamp((y-(.16+.225*y))/max(y-.073,.01),.065,.72));
+  return mix(c,vec3(.953,.975,1.),face*clamp((.65+.255*y-y)/max(.98-y,.01),.055,.74));
+}`;
+  Object.defineProperties(materials, {
+    ranges: { value: ranges }, resolve: { value: resolve }, normalizeOverrides: { value: normalizeOverrides },
+    textSurfaceShader: { value: textSurfaceShader }
+  });
   root.PrismGlassMaterials = Object.freeze(materials);
 }(window));

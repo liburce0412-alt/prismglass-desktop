@@ -1,0 +1,3 @@
+[workspace]
+members = ["rust/desktop", "rust/weather", "rust/shelf", "rust/widgets", "rust/launch", "rust/display"]
+resolver = "3"

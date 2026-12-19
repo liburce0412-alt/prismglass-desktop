@@ -21,4 +21,7 @@ receive({ready:true,temp:18,code:0},false);assert.equal(node('landscape').datase
 receive({ready:true,temp:0,code:null,sunrise:'invalid',sunset:'invalid'});assert.equal(node('landscape').dataset.code,'unknown','Missing weather code is not clear or cloudy');assert.equal(node('solar-status').textContent,'日照数据暂不可用');assert.equal(node('sun-times').textContent,'日出日落暂不可用');
 receive({ready:true,temp:null,code:0});assert.equal(node('weather-scene-label').textContent,'等待天气数据','Missing temperature is not a valid zero degree report');
 receive({ready:true,temp:20,code:1,sunrise:'2026-10-29T06:00',sunset:'2026-10-29T18:00',utcOffsetSeconds:-14400});assert.equal(node('solar-status').textContent,'白昼 12 小时');assert.ok(Math.abs(Number(node('solar-marker').attributes.cx)-(20+280/6))<.0001,'Sunrise geometry uses the selected city timezone instead of the computer timezone');
-console.log('Completed 8 weather presentation checks.');
+receive({ready:true,temp:20,code:1,source:'7Timer! · NOAA GFS',updatedAt:FixtureDate.now()-9000000,validUntil:FixtureDate.now()+1800000,location:'南昌',utcOffsetSeconds:28800});assert.equal(node('solar-status').textContent,'日照数据暂不可用');assert.equal(node('sun-times').textContent,'日出日落暂不可用');
+receive({ready:true,temp:20,code:0,isDay:false,location:'南昌',utcOffsetSeconds:0});assert.equal(node('landscape').dataset.period,'night');assert.match(node('weather-scene-label').textContent,/夜间 · 晴空/);assert.equal(node('sun-times').textContent,'日出日落暂不可用');
+receive({ready:true,temp:20,code:0,isDay:true,location:'南昌',utcOffsetSeconds:28800});assert.equal(node('landscape').dataset.period,'day');
+console.log('Completed 11 weather presentation checks.');

@@ -15,6 +15,12 @@ uniform vec2 resolution, size, center, halfSize, pointer;
 uniform float radius, bevel, strength, ior, dispersion, blurRadius, diffusion, saturation, reflection, highlight, shadow, grain, hover, press, interaction;
 uniform float brightness, contrast, edgeAmount, falloff, model, legacy, opacity, adaptive, density, tintMin, tintMax;
 uniform vec4 tint;
+uniform float textTheme;
+${presets.textSurfaceShader}
+vec3 editorSurface(vec3 c,vec2 at,float depth){
+ if(textTheme<.5)return clamp(c,0.,1.);
+ return pgTextSurface(c,at,size,depth,legacy>.5?.5:diffusion,legacy>.5?1.:opacity,textTheme-1.);
+}
 float sdf(vec2 p){vec2 q=abs(p)-halfSize+radius;return length(max(q,0.))+min(max(q.x,q.y),0.)-radius;}
 vec3 sampleAt(vec2 at){return texture2D(scene,clamp(at,vec2(0.),vec2(1.))).rgb;}
 vec3 splitAt(vec2 red,vec2 green,vec2 blue){return vec3(sampleAt(red).r,sampleAt(green).g,sampleAt(blue).b);}
@@ -44,9 +50,10 @@ void main(){
  if(distance>aa){float shade=exp(-max(distance,0.)/3.2)*shadow*(.65+.35*smoothstep(-halfSize.y,halfSize.y,p.y));gl_FragColor=vec4(0.,0.,0.,shade);return;}
  float depth=max(-distance,0.),e=.5;
  vec2 gradient=normalize(vec2(sdf(p+vec2(e,0.))-sdf(p-vec2(e,0.)),sdf(p+vec2(0.,e))-sdf(p-vec2(0.,e)))+vec2(.00001));
- if(legacy>.5){gl_FragColor=vec4(clamp(classicMaterial(p,gradient,depth,uv),0.,1.)*coverage,coverage);return;}
- bool glasswork=model>.5;
+ if(legacy>.5){gl_FragColor=vec4(editorSurface(classicMaterial(p,gradient,depth,uv),uv,depth)*coverage,coverage);return;}
+ bool pearl=model>1.5,glasswork=!pearl&&model>.5;
  float curveWidth=min(bevel,max(2.,min(halfSize.x,halfSize.y)*(glasswork?2./3.5:.76)));
+ if(pearl)curveWidth=min(curveWidth,max(5.,min(.72*min(halfSize.x,halfSize.y),.60*radius)));
  float t=clamp(depth/curveWidth,0.,1.),arc=sqrt(max(1.-(1.-t)*(1.-t),0.));
  float edge=1.-smoothstep(0.,curveWidth,depth);
  vec3 normal=normalize(vec3(-gradient*.74*(1.-t)/max(arc,.17),1.));
@@ -55,13 +62,19 @@ void main(){
  vec2 toward=pointer-center-p;
  float focus=exp(-dot(toward,toward)/7500.);
  vec2 cursor=clamp((pointer-center)/max(halfSize,vec2(1.)),-1.,1.),drift=cursor*edge*edge*hover*interaction*1.4;
+ float crest=0.;
+ if(pearl){
+  vec2 relative=-toward/max(40.,1.2*min(halfSize.x,halfSize.y));
+  crest=hover*interaction*edge*exp(-3.*dot(relative,relative));
+  normal=normalize(normal+vec3(relative*(.70*crest),0.));
+ }
  vec2 red,green,blue;
  if(glasswork){
   float amount=edgeAmount*curveWidth*pow(1.-t,falloff)*strength*(ior-1.)/.46;
   vec2 inward=-gradient*amount*(1.+hover*interaction*.10-press*interaction*.12);
   red=uv+(inward*(1.+dispersion)+drift)*axis;green=uv+(inward+drift)*axis;blue=uv+(inward*(1.-dispersion)+drift)*axis;
  }else{
-  float path=curveWidth*(.72+1.18*arc)*strength*(1.+hover*interaction*.10-press*interaction*.12)*edgeAmount*pow(max(1.-t,.001),falloff/2.6-1.);
+  float path=curveWidth*(.72+1.18*arc)*strength*(1.+hover*interaction*.10-press*interaction*.12)*edgeAmount*pow(max(1.-t,.001),falloff/2.6-1.)*(1.+.12*crest);
   vec3 rayR=refract(vec3(0.,0.,-1.),normal,1./max(1.05,ior-dispersion)),rayG=refract(vec3(0.,0.,-1.),normal,1./ior),rayB=refract(vec3(0.,0.,-1.),normal,1./(ior+dispersion));
   red=uv+(rayR.xy/max(-rayR.z,.3)*path+drift)*axis;green=uv+(rayG.xy/max(-rayG.z,.3)*path+drift)*axis;blue=uv+(rayB.xy/max(-rayB.z,.3)*path+drift)*axis;
  }
@@ -81,13 +94,13 @@ void main(){
  float luminance=dot(c,vec3(.2126,.7152,.0722));
  c=mix(vec3(luminance),c,saturation);c=((c-.5)*contrast+.5)*brightness;
  float coating=tint.a;
- if(density>.001){float target=.5;if(adaptive>.001){vec3 w=vec3(.2126,.7152,.0722);float l=dot(sampleAt(uv),w),a=dot(sampleAt(uv+axis*vec2(12.,8.)),w),b=dot(sampleAt(uv-axis*vec2(12.,8.)),w);float activity=clamp(abs(a-b)*2.4+abs(l-(a+b)*.5)*1.3+(1.-l)*.12,0.,1.);target=mix(.5,activity,adaptive);}coating+=mix(tintMin,tintMax,target)*density;}
+ if(density>.001){float target=.5;if(adaptive>.001){vec3 w=vec3(.2126,.7152,.0722);float l=dot(sampleAt(uv),w),a=dot(sampleAt(uv+axis*vec2(12.,8.)),w),b=dot(sampleAt(uv-axis*vec2(12.,8.)),w);float activity=clamp(abs(a-b)*2.4+abs(l-(a+b)*.5)*1.3+(1.-l)*.12,0.,1.);target=mix(.5,pearl?1.-smoothstep(0.,.4,luminance):activity,adaptive);}coating+=mix(tintMin,tintMax,target)*density;}
  c=mix(c,tint.rgb,clamp(coating,0.,1.));
  float fresnel=.04+.96*pow(1.-normal.z,5.);
  // Reflected color and dispersion both come from the visible scene, never a painted rainbow.
  vec3 reflected=sampleAt(uv+gradient*axis*curveWidth*1.6);
  c=mix(c,reflected,fresnel*reflection*edge);
- vec2 lightDirection=normalize(vec2(-.65,-.85)+cursor*hover*interaction*.16);
+ vec2 lightDirection=normalize(vec2(-.65,-.85)+cursor*hover*interaction*(pearl?.4:.16));
  float key=pow(max(dot(gradient,lightDirection),0.),3.);
  float fineRim=exp(-pow((depth-.65)/.65,2.));
  c+=max(vec3(0.),vec3(1.)-c)*fineRim*highlight*(.15+.85*key);
@@ -96,7 +109,7 @@ void main(){
  c*=1.-press*interaction*edge*.025;
  if(grain>.001)c+=(fract(sin(dot(floor(p+center),vec2(127.1,311.7)))*43758.5453)-.5)*grain*(1.-edge*.8);
  c=mix(sampleAt(uv),c,opacity);
- gl_FragColor=vec4(clamp(c,0.,1.)*coverage,coverage);
+ gl_FragColor=vec4(editorSurface(c,uv,depth)*coverage,coverage);
 }`;
   let active = null;
   const stats = { ready: false, frames: 0, sceneUploads: 0, regions: 0, errors: [] };
@@ -126,6 +139,7 @@ void main(){
       program = gl.createProgram(); gl.attachShader(program, v); gl.attachShader(program, f); gl.linkProgram(program); gl.deleteShader(v); gl.deleteShader(f);
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
       locations = {}; for (const name of ['scene', 'resolution', 'size', 'center', 'halfSize', 'pointer', 'radius', 'bevel', 'strength', 'ior', 'dispersion', 'blurRadius', 'diffusion', 'saturation', 'reflection', 'highlight', 'shadow', 'grain', 'hover', 'press', 'interaction', 'tint', 'brightness', 'contrast', 'edgeAmount', 'falloff', 'model', 'legacy', 'opacity', 'adaptive', 'density', 'tintMin', 'tintMax']) locations[name] = gl.getUniformLocation(program, name);
+      locations.textTheme = gl.getUniformLocation(program, 'textTheme');
       attribute = gl.getAttribLocation(program, 'position'); buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, 48, gl.DYNAMIC_DRAW);
       texture = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -210,17 +224,19 @@ void main(){
       gl.uniform2f(locations.resolution, canvas.width, canvas.height); gl.uniform2f(locations.size, width, height); gl.uniform2f(locations.pointer, point.x, point.y);
       gl.uniform1f(locations.interaction, options.interaction); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       let changing = false;
+      const ink = options.textTheme === 'Astro' ? 2 : options.textTheme === 'Sky' ? 1 : 0;
       for (const region of regions) {
         const inside = point.x >= region.x && point.x <= region.x + region.width && point.y >= region.y && point.y <= region.y + region.height;
         spring(region, 'hover', inside ? 1 : 0, seconds); spring(region, 'press', inside && point.down ? 1 : 0, seconds);
         changing = changing || Math.abs(region.hoverVelocity) > .01 || Math.abs(region.pressVelocity) > .01;
         const material = materialFor(region.preset); gl.bufferSubData(gl.ARRAY_BUFFER, 0, region.vertices);
+        gl.uniform1f(locations.textTheme, region.node.dataset.glassShape === 'dock' ? 0 : ink);
         gl.uniform2f(locations.center, region.x + region.width / 2, region.y + region.height / 2); gl.uniform2f(locations.halfSize, region.width / 2, region.height / 2);
         gl.uniform1f(locations.radius, region.radius); gl.uniform1f(locations.bevel, material.bevel); gl.uniform1f(locations.strength, material.refraction * options.refraction);
         gl.uniform1f(locations.ior, material.ior); gl.uniform1f(locations.dispersion, material.dispersion);
         gl.uniform1f(locations.blurRadius, material.blur * options.blur); gl.uniform1f(locations.diffusion, material.diffusion); gl.uniform1f(locations.saturation, material.saturation);
         gl.uniform4fv(locations.tint, material.tint); gl.uniform1f(locations.reflection, material.reflection); gl.uniform1f(locations.highlight, material.highlight); gl.uniform1f(locations.shadow, material.shadow); gl.uniform1f(locations.grain, material.grain);
-        gl.uniform1f(locations.brightness, material.brightness); gl.uniform1f(locations.contrast, material.contrast); gl.uniform1f(locations.edgeAmount, material.edge); gl.uniform1f(locations.falloff, material.power); gl.uniform1f(locations.model, material.model === 'glasswork' ? 1 : 0); gl.uniform1f(locations.legacy, material.legacy ? 1 : 0);
+        gl.uniform1f(locations.brightness, material.brightness); gl.uniform1f(locations.contrast, material.contrast); gl.uniform1f(locations.edgeAmount, material.edge); gl.uniform1f(locations.falloff, material.power); gl.uniform1f(locations.model, material.model === 'serpantinum' ? 2 : material.model === 'glasswork' ? 1 : 0); gl.uniform1f(locations.legacy, material.legacy ? 1 : 0);
         gl.uniform1f(locations.opacity, material.opacity); gl.uniform1f(locations.adaptive, material.adaptive); gl.uniform1f(locations.density, material.density); gl.uniform1f(locations.tintMin, material.tintMin); gl.uniform1f(locations.tintMax, material.tintMax);
         gl.uniform1f(locations.hover, region.hover); gl.uniform1f(locations.press, region.press); gl.drawArrays(gl.TRIANGLES, 0, 6);
       }
@@ -276,6 +292,7 @@ void main(){
       return this.state();
     };
     this.update = function (next) {
+      if (next.textTheme === 'Sky' || next.textTheme === 'Astro') options.textTheme = next.textTheme;
       for (const name of ['refraction', 'blur', 'interaction']) if (Number.isFinite(Number(next[name]))) options[name] = clamp(Number(next[name]), 0, 3);
       if (typeof next.motion === 'boolean') options.motion = next.motion;
       if (Object.prototype.hasOwnProperty.call(next, 'overrides')) { options.overrides = presets.normalizeOverrides(next.overrides); materialCache.clear(); }

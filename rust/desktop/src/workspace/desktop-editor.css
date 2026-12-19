@@ -1,0 +1,152 @@
+/* Only the preview uses the chosen sample wallpaper. Controls sit on the
+   parent window's glass and inherit its shared light and dark roles. */
+:root{background:transparent;color-scheme:normal;scrollbar-width:thin;scrollbar-color:#6285b57d transparent}
+body[data-embedded=true]{
+  --ink:var(--pg-ink);--muted:var(--pg-soft);--chrome:var(--pg-card);--focus:var(--pg-focus);
+  font-family:"Segoe UI Variable Text","Microsoft YaHei UI",sans-serif;color:var(--pg-ink)
+}
+body[data-embedded=true] #scene:not([data-clipped]){visibility:hidden}
+body[data-embedded=true] .lab-shell{width:calc(100% - 8px);padding:3px 0 12px}
+body[data-embedded=true] :is(.control-deck,.material-editor,.more-presets){
+  background:var(--pg-card);color:var(--pg-ink);border:1px solid var(--pg-stroke);
+  border-radius:14px;box-shadow:none;text-shadow:none
+}
+body[data-embedded=true] .control-deck{padding:8px 11px;gap:7px 14px;font-size:12px;flex-wrap:wrap;margin-bottom:10px}
+body[data-embedded=true] .control-deck .reduce-control{order:0}
+body[data-embedded=true] :is(.control-deck,.material-editor) :is(button,select,input:not([type=checkbox],[type=range])){
+ color:var(--pg-ink);background:var(--pg-input);border-color:var(--pg-stroke);font-size:12px
+}
+body[data-embedded=true] :is(.control-deck,.material-editor) :is(button,select):enabled:hover{background:var(--pg-raised);color:var(--pg-accent)}
+body[data-embedded=true] :is(.control-deck,.material-editor) :is(label,summary,option,optgroup){color:var(--pg-ink);font-size:12px}
+body[data-embedded=true] :is(.control-deck,.material-editor) :is(option,optgroup){background:var(--pg-popup)}
+body[data-embedded=true] :is(.editor-picker,.parameter-row>span,.editor-tuning-heading,#editor-save-status,#tuning-state,#render-status){font-size:12px;color:var(--pg-soft)}
+body[data-embedded=true] .parameter-group{border-color:var(--pg-stroke)}
+body[data-embedded=true] input[type=range]{accent-color:var(--pg-primary)}
+body[data-embedded=true] .base-presets{gap:5px;margin-bottom:10px}
+body[data-embedded=true] .base-presets button{
+  min-height:32px;padding:6px 11px;gap:7px;border-radius:11px;background:transparent;
+  color:var(--pg-soft);border-color:transparent
+}
+body[data-embedded=true] .base-presets button:hover{background:var(--pg-hover)}
+body[data-embedded=true] :is(.base-presets,.more-presets) button:not(.glass-surface)[aria-pressed=true]{
+  background:var(--pg-selected);color:var(--pg-ink);font-weight:630
+}
+body[data-embedded=true] .base-presets button span{color:inherit;opacity:.82}
+body[data-embedded=true] .editor-workbench .preview-stage{
+  container:preview / size;overflow:hidden;border-radius:14px;box-shadow:inset 0 0 0 1px var(--pg-stroke)
+}
+/* Size the samples against the space left by the editor, not the full window.
+   The panel remains absolutely positioned so the existing drag and reset
+   handlers can override and then release its starting coordinates. */
+#preview-stage>.glass-surface{
+  --space:clamp(7px,2cqw,12px);
+  --pair:min(calc(100cqw - 3 * var(--space)),560px);
+  --inset:calc((100cqw - var(--pair) - var(--space)) / 2);
+  --clock:calc(var(--pair) * .45);
+  --dock:clamp(38px,10.5cqw,54px);
+  --panel:min(226px,calc(100cqh - 2.5 * var(--space)));
+  --top:calc((100cqh - var(--panel)) / 2);
+  --pad:clamp(10px,3.2cqw,18px);
+  min-height:0;border-radius:clamp(16px,5cqw,26px)
+}
+#preview-widget{
+  left:var(--inset);top:var(--space);width:var(--clock);height:calc(100% - var(--dock) - 3 * var(--space));
+  container:clock / size;display:flex;flex-direction:column;justify-content:space-between;
+  padding:clamp(8px,4.5cqh,16px) var(--pad)
+}
+#preview-widget .sample-top>svg{width:19px;height:19px}
+#preview-widget .sample-temperature{
+  --labels:50px;font-size:clamp(28px,min(35cqw,calc((100cqh - var(--labels)) / 1.35)),62px);margin:0;line-height:1.35
+}
+#preview-widget .sample-bottom{display:block;font-size:11px;line-height:1.3}
+#preview-widget .sample-bottom>span{display:block;margin-top:1px}
+#preview-widget .sample-bottom>span:last-child{font-size:10px}
+@container clock (min-width:145px){
+  #preview-widget .sample-bottom{display:flex}
+  #preview-widget .sample-temperature{--labels:38px}
+}
+#preview-panel{
+  top:var(--top);right:var(--inset);width:calc(var(--pair) - var(--clock));height:var(--panel);
+  display:flex;flex-direction:column
+}
+#preview-panel .preview-panel-header{min-height:0;padding:var(--pad) var(--pad) 0;font-size:13px}
+#preview-panel .preview-panel-content{
+  flex:1;display:flex;flex-direction:column;justify-content:space-evenly;padding:0 var(--pad) 4px
+}
+#preview-panel .panel-status-row{gap:7px;padding:0}
+#preview-panel .panel-status-row strong{font-size:clamp(11px,2.9cqw,13px)}
+#preview-panel .panel-icon{width:clamp(28px,8cqw,39px);aspect-ratio:1;height:auto;border-radius:9px}
+#preview-panel .panel-icon svg{width:19px;height:19px}
+#preview-panel .decorative-play{font-size:16px;letter-spacing:0;padding:0}
+#preview-panel :is(.panel-divider,.panel-level){margin:0}
+#preview-panel .panel-quick-row{font-size:10px;gap:4px}
+#preview-panel .panel-quick-row span{gap:4px}
+#preview-panel .panel-quick-row svg{width:14px;height:14px}
+#preview-dock{
+  left:var(--inset);bottom:var(--space);width:var(--clock);height:var(--dock);transform:none;
+  display:grid;grid-template-columns:repeat(4,1fr) 1px 1fr;gap:3%;padding:0 4%;border-radius:clamp(12px,3.5cqw,19px)
+}
+#preview-dock .dock-divider{height:55%;margin:0}
+#preview-dock .dock-icon{width:100%;height:auto;aspect-ratio:1;border-radius:28%}
+#preview-dock .dock-icon svg{width:70%;height:70%}
+@container preview (min-height:280px){
+  #preview-stage>.glass-surface{
+    --space:clamp(13px,3cqw,20px);--dock:clamp(50px,12cqw,64px);
+    --panel:min(230px,calc(100cqh - var(--dock) - 3 * var(--space)));
+    --top:calc((100cqh - var(--panel) - var(--dock) - var(--space)) / 2)
+  }
+  #preview-widget{
+    --widget:min(182px,calc(var(--panel) - 10px));
+    height:var(--widget);top:calc(var(--top) + (var(--panel) - var(--widget)) / 2)
+  }
+  #preview-dock{
+    left:50%;transform:translateX(-50%);bottom:var(--top);width:clamp(210px,57cqw,300px);padding-inline:12px
+  }
+}
+body[data-embedded=true] .stage-marker{display:none}
+body[data-embedded=true][data-theme] .glass-surface{--surface-ink:var(--pg-ink);text-shadow:none}
+body[data-embedded=true] .preview-panel .panel-level i{background:currentColor}
+body[data-embedded=true] .preview-panel :is(.panel-level,.panel-divider,.panel-icon){background:var(--pg-stroke)}
+#preview-panel .panel-status-row small,
+#preview-panel .panel-level-title>span:last-child,
+#preview-widget .sample-bottom>span:last-child{opacity:.92}
+body[data-embedded=true] .more-presets{padding:12px 14px;margin-top:12px}
+body[data-embedded=true] .more-presets :is(summary>span,.preset-code,.preset-description,.section-number,.section-note){color:var(--pg-soft)}
+body[data-embedded=true] .more-presets :is(.choose-button,.preset-caption h2){color:var(--pg-ink);border-color:var(--pg-stroke)}
+body[data-embedded=true] :is(.tuning-hint,.render-status){color:var(--pg-soft)}
+body[data-embedded=true] .material-editor:has(#preset-name-form:not([hidden])){overflow:auto}
+body[data-embedded=true] .material-editor:has(#preset-name-form:not([hidden])) .material-fields{min-height:114px}
+body[data-embedded=true] .parameter-row{gap:3px 8px;margin-bottom:8px}
+body[data-embedded=true] .parameter-row input[type=range]{height:23px;padding:1px 3px}
+body[data-embedded=true] :is(button,select,input):focus-visible{outline:2px solid var(--pg-focus);outline-offset:2px}
+body[data-embedded=true] #material-fields{scrollbar-width:thin;scrollbar-color:#6386b685 transparent}
+body[data-embedded=true] .preset-management button{padding-inline:7px;font-size:11px;white-space:nowrap}
+body[data-embedded=true] .switch-track{background:#586e8c7a}
+body[data-embedded=true] .switch-control input:checked+.switch-track{background:var(--pg-primary)}
+body[data-embedded=true] #preset-name-error{color:var(--pg-danger)}
+body[data-embedded=true] .switch-track::after{transform-origin:left}
+body[data-embedded=true] .switch-control input:checked+.switch-track::after{transform:none;translate:12px 0;transform-origin:right}
+@media(prefers-reduced-motion:no-preference){
+  body[data-embedded=true]:not(.motion-paused,[data-reduced-motion=true]) .switch-track::after{transition:translate .26s cubic-bezier(.2,1.4,.4,1),scale .24s cubic-bezier(.22,1.6,.4,1)}
+  body[data-embedded=true]:not(.motion-paused,[data-reduced-motion=true]) .switch-control:active .switch-track::after{scale:1.2 .96;transition-duration:.08s}
+}
+body:is(.motion-paused,[data-reduced-motion=true]) *,body:is(.motion-paused,[data-reduced-motion=true]) *::after{transition:none!important}
+@media(prefers-reduced-motion:reduce){*,*::after{transition:none!important}}
+@media(max-width:720px),(max-height:420px){
+  body[data-embedded=true] .editor-workbench{grid-template-columns:minmax(0,1fr);height:auto;gap:12px}
+  body[data-embedded=true] .editor-workbench>.preview-stage{grid-area:1/1;height:clamp(194px,calc(100vh - 92px),264px)}
+  body[data-embedded=true] .material-editor{grid-area:2/1;height:clamp(340px,88vh,480px)}
+  body[data-embedded=true] .control-deck{padding:5px 7px;gap:5px 8px;justify-content:space-between;margin-bottom:5px}
+  body[data-embedded=true] .control-deck label{gap:5px}
+  body[data-embedded=true] .control-deck :is(.reduce-control,.reset-button){order:0;margin:0}
+  body[data-embedded=true] #background-mode{min-width:0;padding:0 5px;height:28px}
+  body[data-embedded=true] #reset-defaults{padding:4px 7px;min-height:28px}
+  body[data-embedded=true] .base-presets{margin-bottom:6px}
+  body[data-embedded=true] .base-presets button{min-height:29px;padding-block:4px}
+}
+@media(max-width:430px){
+  body[data-embedded=true] .editor-workbench>.preview-stage{height:clamp(180px,calc(100vh - 108px),248px)}
+  body[data-embedded=true] .background-control>span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  body[data-embedded=true] .control-deck{gap:4px; padding-inline:5px}
+  body[data-embedded=true] .control-deck :is(button,label,select){font-size:11px}
+}

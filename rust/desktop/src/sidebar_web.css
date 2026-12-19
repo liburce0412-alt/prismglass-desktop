@@ -1,0 +1,444 @@
+/* Rust supplies the only glass surface and animates its geometry. Keep the
+   bundled pages' controls, artwork and input semantics in the transparent view. */
+/* The legacy left page sets color-scheme:dark on the root. Chromium may paint
+   a #121212 canvas even with a transparent body. Scope color schemes to body. */
+:root {color-scheme:normal;}
+html, body {
+  margin:0;
+  padding:0;
+  overflow:hidden;
+  background:transparent!important;
+}
+body :is(#dock,#shelf) {left:0;top:0;}
+body :is(#popup-glass,#glass,#position-grip,#triggers,#manage-trigger,#bridge,#rail) {
+  visibility:hidden!important;
+  pointer-events:none!important;
+}
+body[data-theme] {
+  --ink: var(--pg-ink);
+  color: var(--pg-ink);
+  color-scheme: light;
+  text-shadow: none;
+}
+body[data-theme="Astro"] {color-scheme:dark;}
+body[data-theme][data-glass-ready] :is(#shelf #panel,#dock #detail) {
+  left:0!important;
+  top:0!important;
+  opacity:1!important;
+  clip-path:none!important;
+  pointer-events:auto!important;
+  border-color:transparent!important;
+  background:transparent!important;
+  box-shadow:none!important;
+  text-shadow:none!important;
+  color:var(--pg-ink)!important;
+}
+body[data-theme] :is(#dock #detail .page,#shelf #panel .page,#manage-scroll,#list,#tasks-list,#links-list) {
+  scrollbar-color:color-mix(in srgb,var(--pg-soft) 36%,transparent) transparent;
+  scrollbar-width:thin;
+  overscroll-behavior:contain;
+}
+body[data-theme] :is(#dock #detail,#shelf #panel) :is(h1,h2,h3,h4,strong,b,button,input,textarea,select,.lyrics-setting-row span) {
+  color:var(--pg-ink)!important;
+  text-shadow:none;
+}
+/* Ignore the old shell's animated top/width/height while retaining content
+   transitions. A single natural-height update reaches the native host. */
+body #dock #detail {
+  width:368px!important;
+  height:auto!important;
+  max-height:640px;
+}
+body #dock[data-mode=both] #detail {width:736px!important;}
+body #dock #detail .page {visibility:visible!important;}
+body #dock #detail #status-pages {transform:none!important;}
+body #dock[data-mode=battery] #network-page,
+body #dock[data-mode=network] #battery-page {display:none;}
+body #dock #detail .panel-top,
+body #shelf #panel header {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex:none;
+  height:56px;
+  padding:12px 18px 8px 22px;
+}
+body #dock #detail .panel-top .eyebrow {margin:0;padding:0;}
+body #shelf #panel {padding:0 20px 18px;border:0;}
+body #shelf #panel header {margin-inline:-20px;}
+body #shelf #panel .eyebrow,body #shelf #panel #message:empty {display:none;}
+body[data-theme] :is(#dock #detail #widget-title,#shelf #panel #title) {
+  margin:0;
+  font-size:18px;
+  line-height:1.3;
+  font-weight:620;
+  letter-spacing:.15px;
+  color:var(--pg-ink)!important;
+}
+body[data-theme] #dock #detail #widget-page {
+  padding:8px 20px 20px;
+  max-height:584px;
+  scroll-padding-block:8px 18px;
+}
+body[data-theme] #dock #detail #status-pages .page {
+  height:496px;
+  max-height:496px;
+  padding:8px 20px 20px;
+}
+body[data-theme] #dock #detail button.text-button {
+  min-height:34px;
+  font-size:12px;
+  padding:6px 10px;
+  border-radius:10px;
+  text-align:left;
+  background:transparent;
+  color:var(--pg-accent)!important;
+}
+body[data-theme] #dock #detail :is(#lyrics-studio,#lyrics-studio summary,.garden-section>summary) {
+  color:var(--pg-ink)!important;
+}
+body[data-theme] #dock #detail :is(.garden-section>summary>span,.solar-heading span:last-child,
+  .chart-title span,.eyebrow span:not(#widget-title),.lyrics-field output,#lyrics-save-state,
+  .lyrics-studio-footer span,#gallery-number) {
+  color:var(--pg-soft)!important;
+  text-shadow:none;
+  opacity:1;
+}
+body[data-theme] :is(#shelf #panel,#dock #detail) :is(.intro,.footnote,p,label,small,dd,.note,.life-note,.eyebrow,.chart-axis,#full-date,#hint,#path,.garden-resources,.garden-log,.moon-credit,#status,#message) {
+  color:var(--pg-soft)!important;
+  text-shadow:none;
+}
+body[data-theme] :is(#dock #detail,#shelf #panel) :is(.intro,.footnote,.life-note,.note,.eyebrow,#hint,#message,#status) {
+  font-size:12px;
+  line-height:1.5;
+}
+body[data-theme] :is(#dock #detail,#shelf #panel) button:where(:not([data-color],.swatch)) {
+  background:var(--pg-control);
+  border-color:transparent;
+  box-shadow:none;
+  transition:background-color .14s ease,color .14s ease,transform .12s ease;
+}
+body[data-theme] :is(#dock #detail,#shelf #panel) button:where(:not([data-color],.swatch)):enabled:hover {
+  background:var(--pg-hover);
+  color:var(--pg-accent)!important;
+}
+body[data-theme] :is(#dock #detail,#shelf #panel) button:enabled:active {transform:scale(.975);filter:none;}
+body[data-theme] :is(#dock #detail,#shelf #panel) button:disabled { opacity:.58; }
+body[data-theme] :is(#dock #detail,#shelf #panel) button:is(.primary,#note-save,#quota-refresh,[data-action=focus-toggle],#task-form button,#link-form button) {
+  background:var(--pg-primary);
+  color:var(--pg-on-accent)!important;
+  font-weight:600;
+}
+body[data-theme] :is(#dock #detail,#shelf #panel) button.primary:enabled:hover,
+body[data-theme] #shelf #panel :is(#task-form,#link-form) button:enabled:hover {
+  background:color-mix(in srgb,var(--pg-primary) 92%,var(--pg-ink));
+  color:var(--pg-on-accent)!important;
+}
+body[data-theme] :is(#dock #detail,#shelf #panel) button:is(.selected,[aria-selected=true],[aria-checked=true],[aria-pressed=true]):not(.primary) {
+  background:var(--pg-selected);
+  color:var(--pg-accent)!important;
+  border-color:var(--pg-stroke);
+}
+body[data-theme] #shelf #panel #cursor-settings :is(#cursor-styles,#cursor-sizes,#cursor-trails) button[aria-pressed="true"] {
+  background:var(--pg-selected)!important;
+  color:var(--pg-ink)!important;
+  border:1px solid var(--pg-accent)!important;
+  box-shadow:none;
+}
+body[data-theme] :is(#dock #detail,#shelf #panel) :is(input:not([type=range],[type=color],[type=checkbox]),textarea,select) {
+  background:var(--pg-input);
+  border:1px solid var(--pg-stroke);
+  box-shadow:none;
+  caret-color:var(--pg-accent);
+  font-size:14px;
+}
+body[data-theme] :is(#dock #detail,#shelf #panel) :is(input,textarea)::placeholder {color:var(--pg-soft);opacity:.78;}
+body[data-theme] :is(#dock #detail,#shelf #panel) select option {background:Canvas;color:CanvasText!important;}
+body[data-theme] :is(#dock #detail,#shelf #panel) :is(input,textarea,button,select,summary):focus-visible {
+  outline:2px solid var(--pg-focus);
+  outline-offset:-2px;
+}
+body[data-theme] :is(#dock #detail,#shelf #panel) input:is([type=range],[type=checkbox]) {accent-color:var(--pg-primary);}
+body[data-theme] #shelf #panel :is(.system-links,.cursor-toolbar,.cursor-group,.quota-main,.quota-row,.cursor-controls,.manage-heading) {
+  background:transparent;
+  border-color:var(--pg-stroke);
+  box-shadow:none;
+}
+body[data-theme] #dock #detail :is(.hero,.chart,.dock-lyrics-settings,.tabs,.lyrics-studio-heading,.lyric-config,.weather-range) {
+  border-color:var(--pg-stroke);
+  box-shadow:none;
+}
+body[data-theme] #dock #detail #widget-page :is(#music-symbol,.lyrics-preview-caption span,#room-symbol),
+body[data-theme] #dock #detail #widget-page [data-widget-page=weather]:not([data-state=unavailable])
+  :is(.weather-environment,.weather-header,.weather-header *) {
+  color:#f8fbff!important;
+  text-shadow:0 1px 3px #08162879;
+}
+/* Weather labels share the picture's grid cell. A long place name or larger
+   type can grow the image instead of spilling white text onto the glass. */
+body #dock #detail [data-widget-page=weather] {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+}
+body #dock #detail .weather-environment {
+  grid-area:1/1;
+  margin:0;
+  min-height:284px;
+  height:auto;
+}
+body #dock #detail .weather-environment[data-code]:not([data-code=unknown])::after {
+  background:linear-gradient(180deg,#07192b0a,#03112263 38%,#03112278);
+}
+body #dock #detail .weather-header {
+  grid-area:1/1;
+  align-self:end;
+  min-height:0;
+  margin:14px 20px;
+  padding:0;
+}
+body #dock #detail .weather-range {margin-top:9px;}
+/* An unavailable forecast has no scene or temperature readings. Leave the
+   city, provider status and action visible, even at larger text scales. */
+body[data-theme] #dock #detail #widget-page [data-state=unavailable][data-widget-page=weather] {
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+  gap:12px;
+  min-height:220px;
+}
+body #dock #detail [data-widget-page=weather][data-state=unavailable]
+  :is(.weather-environment,#weather-temp,.weather-range,#weather-stamp),
+body #dock #detail [data-widget-page=weather]:not([data-state=unavailable]) .empty-symbol {
+  display:none;
+}
+body[data-theme] #dock #detail #widget-page [data-state=unavailable] .weather-header {
+  margin:0;
+  align-self:stretch;
+  display:grid;
+  gap:5px;
+  justify-items:center;
+}
+body[data-theme] #dock #detail #widget-page [data-state=unavailable] :is(.weather-header,.weather-header *) {
+  color:var(--pg-ink)!important;
+  text-shadow:none;
+}
+body[data-theme] #dock #detail #widget-page [data-state=unavailable] #weather-city {font-weight:600;}
+body[data-theme] #dock #detail #widget-page [data-state=unavailable] #weather-condition {
+  font-size:13px;
+  color:var(--pg-soft)!important;
+}
+body #dock #detail [data-state=unavailable] .weather-provenance {
+  padding:0 6px;
+  text-align:center;
+  border:0;
+  min-height:24px;
+}
+body[data-theme] #dock #detail #widget-page [data-state=unavailable] .text-button {
+  background:var(--pg-primary);
+  color:var(--pg-on-accent)!important;
+  padding:0 16px;
+  height:38px;
+  margin:4px 0 0;
+  border-radius:13px;
+  font-size:13px;
+}
+body[data-theme] #dock #detail #widget-page [data-state=unavailable] .text-button:hover {
+  background:color-mix(in srgb,var(--pg-primary) 90%,var(--pg-ink));
+}
+body[data-theme] #shelf #panel :is(#tasks-empty,#links-empty):not([hidden]) {
+  display:flex;
+  flex:1;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:12px;
+  margin:0;
+  padding:12px 0 32px;
+  font-size:14px;
+}
+body #shelf #panel :is(#links-list,#tasks-list):empty {display:none;}
+body[data-theme] #shelf #panel .empty-symbol,
+body[data-theme] #dock #detail #widget-page [data-state=unavailable] .weather-header .empty-symbol {
+  width:36px;
+  height:36px;
+  fill:none;
+  stroke:currentColor;
+  stroke-width:1.5;
+  stroke-linecap:round;
+  stroke-linejoin:round;
+  color:var(--pg-accent)!important;
+}
+body[data-theme] :is(#shelf #panel,#dock #detail) :is(#close,#close-panel) {
+  position:static;
+  display:grid;
+  align-self:center;
+  place-items:center;
+  width:30px;
+  height:30px;
+  padding:0;
+  background:var(--pg-card);
+  color:var(--pg-soft)!important;
+  border:0;
+  border-radius:50%;
+  line-height:1;
+}
+body[data-theme] :is(#shelf #panel,#dock #detail) :is(#close,#close-panel) svg {width:18px;height:18px;}
+body[data-theme] :is(#shelf #panel,#dock #detail) :is(#close,#close-panel):hover {
+  background:var(--pg-hover);
+  color:var(--pg-ink)!important;
+}
+body[data-theme] :is(#shelf #panel,#dock #detail) :is(#action-error,.error,.invalid) {color:var(--pg-danger)!important;}
+body[data-theme] #shelf #panel #manage-list .manage-row[aria-pressed] {
+  border:1px solid transparent;
+  background:transparent;
+  color:var(--pg-ink)!important;
+  font-size:13px;
+  opacity:1;
+}
+body[data-theme] #shelf #panel #manage-list .manage-row[aria-pressed]:hover {background:var(--pg-hover);}
+body[data-theme] #shelf #panel #manage-list .manage-row[aria-pressed=true] i {background:var(--pg-primary);}
+body[data-theme] #shelf #panel #manage-list .manage-row[aria-pressed=true] i:after {background:var(--pg-on-accent);}
+body[data-theme] #shelf #panel :is(.manage-heading,.footnote,.intro,#hint,.cursor-color-title,.cursor-heading,#status,.empty) {
+  opacity:1;
+  color:var(--pg-soft)!important;
+}
+
+/* Four equal, compact targets. Keep each glyph and its label together without
+   another bright tile behind them. The second group uses the same vocabulary. */
+body[data-theme] #dock #detail .shortcut-grid {
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
+  margin:0;
+}
+body[data-theme] #dock #detail .shortcut-grid button {
+  gap:5px;
+  height:auto;
+  min-height:70px;
+  padding:6px 8px;
+  border:0;
+  border-radius:14px;
+  background:var(--pg-card);
+  font-size:13px;
+  font-weight:500;
+  line-height:1.35;
+}
+body[data-theme] #dock #detail .shortcut-grid button span {
+  display:grid;
+  place-items:center;
+  color:var(--pg-accent);
+}
+body[data-theme] #dock #detail .shortcut-grid button svg {width:26px;height:26px;stroke-width:1.75;}
+body[data-theme] #dock #detail .shortcut-grid button:is(:hover,:focus-visible) {
+  color:var(--pg-ink)!important;
+  background:var(--pg-hover);
+}
+body[data-theme] #dock #detail [data-widget-page=tools] .shortcut-grid {
+  margin-top:14px;
+  padding-top:14px;
+  border-top:1px solid var(--pg-stroke);
+}
+body[data-theme] #dock #detail .system-level {display:block;margin:0;width:100%;}
+body[data-theme] #dock #detail .level-caption {color:var(--pg-ink)!important;font-weight:550;}
+body[data-theme] #dock #detail .level-caption:first-child {margin-top:0;}
+body[data-theme] #dock #detail .level-caption output {font-variant-numeric:tabular-nums;}
+body[data-theme] #dock #detail #tools-brightness-target {margin-top:8px;}
+body[data-theme] #dock #detail .life-note {font-size:calc(12px * var(--prism-text-scale,1))!important;}
+body[data-theme] #dock #detail :is(.tabs,.life-tabs) {
+  display:flex;
+  gap:3px;
+  padding:3px;
+  border-radius:13px;
+  border:0;
+  background:var(--pg-card);
+}
+body[data-theme] #dock #detail .tabs[style*="hidden"] {display:none;}
+body[data-theme] #dock #detail :is(.tabs,.life-tabs) button {
+  min-height:29px;
+  border-radius:10px;
+  padding:5px 12px;
+  font-size:12px;
+  background:transparent;
+}
+body[data-theme] #dock #detail .life-tabs {margin:12px 0 16px;}
+body[data-theme] #dock #detail .life-tabs button {padding-inline:6px;flex:1 0 auto;}
+body[data-theme] #dock #detail .hero {
+  margin-bottom:13px;
+  background:var(--pg-card)!important;
+  border:0;
+  height:auto;
+  min-height:90px;
+}
+body[data-theme] #dock #detail :is(.signal-card,.facts div) {
+  background:transparent;
+  box-shadow:none;
+  border:0;
+  border-bottom:1px solid var(--pg-stroke);
+  border-radius:0;
+  padding:7px 3px;
+}
+body[data-theme] #dock #detail .signal-card {height:auto;min-height:42px;}
+body[data-theme] #dock #detail .facts {gap:0;margin-block:10px;}
+body[data-theme] #dock #detail .note {margin-block:10px;min-height:0;line-height:1.5;}
+body[data-theme] #dock #detail .note:empty {display:none;}
+body[data-theme] #dock #detail #wifi-connect {margin-top:10px;}
+body[data-theme] #dock #detail #network-settings {margin-top:4px;}
+body[data-theme] #dock #detail :is(#battery-fill,#battery-chart i.known,#signal-bars i.on) {background:var(--pg-primary);}
+body[data-theme] #dock #detail #battery-chart i.charging {background:#30ab82;}
+body[data-theme] #dock #detail .battery-icon {border-color:var(--pg-soft);}
+body[data-theme] #dock #detail .battery-icon:after {background:var(--pg-soft);}
+body[data-theme] #dock #detail :is(.hero>svg,#cpu-history) {color:var(--pg-accent);}
+body[data-theme] #dock #detail progress::-webkit-progress-value {background:var(--pg-primary);}
+body[data-theme] #dock #detail #network-page {border-left:0;}
+body[data-theme] #dock[data-mode=both] #detail #network-page {border-left:1px solid var(--pg-stroke);}
+body[data-theme] #dock #detail .action-row {margin-block:14px;}
+body[data-theme] #dock #detail .action-row button {padding:10px 9px;}
+body[data-theme] #dock #detail .action-row:last-child {margin-bottom:0;}
+body[data-theme] #dock #detail .focus-hero {padding:22px 0 18px;}
+body[data-theme] #dock #detail .focus-hero p {margin-block:0 10px;}
+body[data-theme] #dock #detail .metric {margin:14px 0 24px;gap:10px;}
+body[data-theme] #dock #detail #system-network {margin:16px 0;}
+body[data-theme] #dock #detail .dock-lyrics-settings {background:var(--pg-card);}
+body[data-theme] #dock #detail .lyrics-timing {flex-wrap:wrap;}
+body[data-theme] #dock #detail .lyrics-preview-caption button {
+  background:#fff2;
+  color:#fff!important;
+}
+body[data-theme] #dock #detail #lyrics-studio details {border-color:var(--pg-stroke);}
+body[data-theme] #dock #detail .lyrics-preset-grid {grid-template-columns:repeat(2,minmax(0,1fr));}
+
+body[data-theme] #shelf #panel .page {overflow-y:auto;scroll-padding-block:6px;}
+body[data-theme] #shelf #panel :is(#quota-page,#countdown-page)>* {flex-shrink:0;}
+body[data-theme] #shelf #panel .quota-main {padding-block:14px 18px;}
+body[data-theme] #shelf #panel .quota-fact {padding-block:12px;border-color:var(--pg-stroke);}
+body[data-theme] #shelf #panel :is(.quota-fact span,.quota-main p,.quota-main span,#countdown-form label,#path,#hint) {opacity:1;}
+body[data-theme] #shelf #panel .countdown-hero {background:var(--pg-card);border:0;}
+body[data-theme] #shelf #panel .countdown-hero strong {font-variant-numeric:tabular-nums;}
+body[data-theme] #shelf #panel #countdown-form label {font-size:12px;}
+body[data-theme] #shelf #panel #note-text {background:var(--pg-card);}
+body[data-theme] #shelf #panel #task-input {min-width:0;}
+body[data-theme] #shelf #panel .task span {min-width:0;overflow-wrap:anywhere;}
+body[data-theme] #shelf #panel :is(#tasks-list,#links-list) {min-height:0;flex:1;}
+body[data-theme] #shelf #panel :is(#tasks-list,#links-list):empty {display:none;}
+body[data-theme] #shelf #panel :is(#tasks-empty,#links-empty) {
+  flex:1;
+  display:grid;
+  place-items:center;
+  margin:0;
+  padding:14px;
+  font-size:14px;
+}
+body[data-theme] #shelf #panel :is(#tasks-page,#links-page) .footnote {margin-bottom:0;}
+body[data-theme] #shelf #panel .search {background:var(--pg-input);border-color:var(--pg-stroke);padding:0 12px;}
+body[data-theme] #shelf #panel .search:focus-within {outline:2px solid var(--pg-focus);outline-offset:-2px;}
+body[data-theme] #shelf #panel #filter {background:transparent;border:0;outline:none;padding-inline:0;}
+body[data-theme] #shelf #panel :is(.entry,.link-open,.task):not(:hover) {background:transparent;}
+body[data-theme] #shelf #panel .entry svg {opacity:1;color:var(--pg-accent);}
+body[data-theme] #shelf #panel :is(.entry small,.link-open small) {opacity:1;font-size:11px;}
+body[data-theme] #shelf #panel footer button {font-size:12px;padding:6px 9px;}
+body[data-theme] #shelf #panel .cursor-choices span {white-space:normal;word-break:keep-all;text-wrap:balance;}
+body[data-theme] #shelf #panel .cursor-preview {background:var(--pg-card);border-color:var(--pg-stroke);}
+body[data-theme] #shelf #panel #manage-list {gap:2px;}
+body[data-theme] #shelf #panel #manage-list .manage-heading {font-size:12px;}
+@media (prefers-reduced-motion: reduce) {
+  body[data-theme] :is(#shelf #panel,#dock #detail) button {transition:none!important;}
+}

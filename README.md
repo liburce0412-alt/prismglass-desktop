@@ -1,5 +1,7 @@
 # PrismGlass Desktop
 
+> **Windows 桌面 Rust 0.1.5 开发分支** · [从这里查看构建命令、接手位置和逐页验收表](docs/RUST-DESKTOP-HANDOFF.md)。本分支只包含桌面工作区。下方下载、安装和发布说明对应 2.0.1 正式版。
+
 <img src="assets/Brand/prismglass-icon-refined-256.png" alt="PrismGlass" width="96">
 
 Windows 液态玻璃桌面：灵动岛式顶部栏、双侧组件、应用 Dock，以及可成长的生态瓶。

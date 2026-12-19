@@ -1,0 +1,15 @@
+mod image;
+mod store;
+#[cfg(test)]
+mod tests;
+#[cfg(windows)]
+mod win;
+
+pub use image::{Annotation, Editor, Image, Point, RasterizeText, Region};
+pub use store::{Card, Discarded, Shelf, rope_height, swing_offset};
+#[cfg(windows)]
+pub use win::{
+    ShelfHandle, ShelfOptions, ShelfSources, Shortcut, capture_region, reserve_top_surface, start,
+};
+#[cfg(windows)]
+pub use win::file_drag;

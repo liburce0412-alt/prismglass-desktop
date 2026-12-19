@@ -1,0 +1,4 @@
+/target/
+/validation/*.exe
+/validation/capture-*/
+/validation/replay-work/

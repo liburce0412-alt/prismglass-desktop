@@ -84,7 +84,7 @@
       tile.addEventListener('keydown', event => { if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') { event.preventDefault(); details(entry); } });
       if (!query && entry.kind !== 'action') {
         tile.draggable = true;
-        tile.addEventListener('dragstart', event => { dragging = { id: entry.id }; event.dataTransfer.setData('text/plain', entry.id); event.dataTransfer.effectAllowed = 'copyMove'; tile.classList.add('dragging'); root.classList.add('apps-dragging'); status.textContent = '拖到分类或图标；中心停留可建文件夹。Esc 取消，拖到 Dock 可固定。'; interaction(); emit('dragBegin', { id: entry.id }); });
+        tile.addEventListener('dragstart', event => { dragging = { id: entry.id, token: window.PrismDesktop?.dragToken() }; event.dataTransfer.setData('text/plain', dragging.token || entry.id); event.dataTransfer.effectAllowed = 'copyMove'; tile.classList.add('dragging'); root.classList.add('apps-dragging'); status.textContent = '拖到分类或图标；中心停留可建文件夹。Esc 取消，拖到 Dock 可固定。'; interaction(); emit('dragBegin', { id: entry.id, token: dragging.token }); });
         tile.addEventListener('dragend', () => finishDrag(false));
         tile.addEventListener('dragover', event => dragOver(event, entry, tile));
         tile.addEventListener('dragleave', event => { if (!tile.contains(event.relatedTarget)) clearHover(); });
@@ -123,7 +123,7 @@
   }
   function finishDrag(cancelled) {
     if (!dragging) return;
-    emit('dragEnd', { id: dragging.id, cancelled: !!cancelled }); dragging = null; clearHover(); clearEdge(); root.classList.remove('apps-dragging'); root.querySelectorAll('.dragging').forEach(n => n.classList.remove('dragging')); status.textContent = snapshot.error || ''; interaction(); if (deferredSnapshot) { snapshot = deferredSnapshot; deferredSnapshot = null; render(); }
+    emit('dragEnd', { id: dragging.id, token: dragging.token, cancelled: !!cancelled }); dragging = null; clearHover(); clearEdge(); root.classList.remove('apps-dragging'); root.querySelectorAll('.dragging').forEach(n => n.classList.remove('dragging')); status.textContent = snapshot.error || ''; interaction(); if (deferredSnapshot) { snapshot = deferredSnapshot; deferredSnapshot = null; render(); }
   }
   function closeDialog() { if (!modal) return false; modal.remove(); modal = null; if (modalReturn && modalReturn.isConnected) modalReturn.focus(); interaction(); return true; }
   function dialog(title) {

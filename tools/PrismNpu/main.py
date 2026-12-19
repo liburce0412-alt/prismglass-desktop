@@ -40,9 +40,16 @@ class PrismNpu:
         model, recognizer = self.compile("ocr-rec.onnx", [1, 3, 48, 640])
         characters = [""] + model.get_rt_info()["framework"]["character"].value.splitlines() + [" "]
         height, width = image.shape[:2]
-        resized = cv2.resize(image, (960, 960)).astype(np.float32) / 255
-        normalized = (resized - np.array([.485, .456, .406], dtype=np.float32)) / np.array([.229, .224, .225], dtype=np.float32)
-        probability = detector([normalized.transpose(2, 0, 1)[None]])[detector.output(0)][0, 0]
+        # The NPU needs a fixed square tensor. Fit the screenshot without
+        # stretching its glyphs, then exclude padding before finding boxes.
+        scale = 960 / max(width, height)
+        dw, dh = max(1, round(width * scale)), max(1, round(height * scale))
+        x, y = (960 - dw) // 2, (960 - dh) // 2
+        content = np.s_[y:y + dh, x:x + dw]
+        resized = cv2.resize(image, (dw, dh)).astype(np.float32) / 255
+        normalized = np.zeros((960, 960, 3), dtype=np.float32)
+        normalized[content] = (resized - np.array([.485, .456, .406], dtype=np.float32)) / np.array([.229, .224, .225], dtype=np.float32)
+        probability = detector([normalized.transpose(2, 0, 1)[None]])[detector.output(0)][0, 0][content]
         contours, _ = cv2.findContours((probability > .3).astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
         boxes = []
         for contour in contours:
@@ -55,7 +62,7 @@ class PrismNpu:
                 continue
             padding = w * h * 1.5 / (2 * (w + h))
             points = cv2.boxPoints(((cx, cy), (w + 2 * padding, h + 2 * padding), angle))
-            points *= [width / 960, height / 960]
+            points *= [width / dw, height / dh]
             points[:, 0] = np.clip(points[:, 0], 0, width - 1)
             points[:, 1] = np.clip(points[:, 1], 0, height - 1)
             boxes.append(points)

@@ -98,19 +98,29 @@ void main(){if(liveLayer>.5){vec2 q=(vec2(uv.x,1.-uv.y)*size-liveRect.xy)/liveRe
 const glassFrag=`precision highp float;varying vec2 uv;uniform sampler2D scene;uniform sampler2D wallpaper;uniform vec2 size;uniform vec2 sceneSize;uniform vec2 origin;uniform vec2 center;uniform vec2 halfSize;uniform float radius;uniform vec2 lean;uniform float astro;uniform float optical;uniform float hover;uniform float press;uniform float fixedShape;uniform float rimStrength;uniform float opaqueSurface;uniform float material;uniform float surfaceOpacity;uniform float liquidAmplitude;uniform float liquidDirection;uniform float motionTime;uniform float auroraColor;uniform float effectSeed;uniform vec4 meteorHead[5];uniform vec2 meteorDir[5];
 uniform vec2 pointer;uniform float styleEnabled;uniform vec4 styleShape;uniform vec4 styleBody;uniform vec4 styleTint;uniform vec4 styleLight;uniform vec4 styleTone;uniform vec4 styleVeil;uniform vec2 styleExtra;
 uniform float capsuleContour;
+// Zero in the shared desktop and preview. The Rust workspace supplies pixels per DIP.
+uniform float adaptiveInk;
+${window.PrismGlassMaterials?.textSurfaceShader || 'vec3 pgTextSurface(vec3 c,vec2 at,vec2 extent,float d,float spread,float weight,float night){return c;}'}
 float sd(vec2 p,vec2 b,float r){if(capsuleContour>.5){r=min(r,min(b.x,b.y));vec2 q=abs(p)-b+r;float d=-1.e8;${window.PrismCapsule.shader}return d;}r=clamp(r,0.,max(0.,min(b.x,b.y)));vec2 q=abs(p)-b+r;return length(max(q,0.))+min(max(q.x,q.y),0.)-r;}
 float liquidProfile(float nx){float a=min(abs(nx),1.);float middle=exp(-a*a*6.);float shoulders=exp(-pow((a-.55)*3.,2.));return mix(.8*shoulders-.25*middle,.9*middle-.3*pow(a,1.4),(liquidDirection+1.)*.5);}
 vec3 materialSample(vec2 at){return texture2D(scene,clamp(at,vec2(0.),vec2(1.))).rgb;}
 vec3 materialSplit(vec2 red,vec2 green,vec2 blue){return vec3(materialSample(red).r,materialSample(green).g,materialSample(blue).b);}
 vec3 selectedMaterial(vec2 d,vec2 grad,float depth){
- bool glasswork=styleExtra.y>.5;
+ bool pearl=styleExtra.y>1.5,glasswork=!pearl&&styleExtra.y>.5;
  float bevel=min(styleShape.x,max(2.,min(halfSize.x,halfSize.y)*(glasswork?2./3.5:.76)));
+ if(pearl)bevel=min(bevel,max(5.,min(.72*min(halfSize.x,halfSize.y),.60*radius)));
  float t=clamp(depth/bevel,0.,1.),arc=sqrt(max(1.-(1.-t)*(1.-t),0.));
  float edge=1.-smoothstep(0.,bevel,depth);
  vec3 normal=normalize(vec3(-grad*.74*(1.-t)/max(arc,.17),1.));
  vec2 axis=vec2(1.,-1.)/size;
  // Shared with the style lab: leave the body registered; only the bevel follows the pointer.
  vec2 drift=lean*edge*edge*hover*1.4;
+ float crest=0.;
+ if(pearl){
+  vec2 relative=(d-pointer*halfSize)/max(40.,1.2*min(halfSize.x,halfSize.y));
+  crest=hover*edge*exp(-3.*dot(relative,relative));
+  normal=normalize(normal+vec3(relative*(.70*crest),0.));
+ }
  vec2 red,green,blue;
  if(glasswork){
   // Glasswork refract.js: inward edge * rim * (1 - depth / rim)^power; red bends further.
@@ -118,7 +128,7 @@ vec3 selectedMaterial(vec2 d,vec2 grad,float depth){
   vec2 inward=-grad*amount*(1.+hover*.10-press*.12);
   red=uv+(inward*(1.+styleShape.w)+drift)*axis;green=uv+(inward+drift)*axis;blue=uv+(inward*(1.-styleShape.w)+drift)*axis;
  }else{
-  float path=bevel*(.72+1.18*arc)*styleShape.y*(1.+hover*.10-press*.12)*styleTone.z*pow(max(1.-t,.001),styleTone.w/2.6-1.);
+  float path=bevel*(.72+1.18*arc)*styleShape.y*(1.+hover*.10-press*.12)*styleTone.z*pow(max(1.-t,.001),styleTone.w/2.6-1.)*(1.+.12*crest);
   vec3 rayR=refract(vec3(0.,0.,-1.),normal,1./max(1.05,styleShape.z-styleShape.w));vec3 rayG=refract(vec3(0.,0.,-1.),normal,1./styleShape.z);vec3 rayB=refract(vec3(0.,0.,-1.),normal,1./(styleShape.z+styleShape.w));
   red=uv+(rayR.xy/max(-rayR.z,.3)*path+drift)*axis;green=uv+(rayG.xy/max(-rayG.z,.3)*path+drift)*axis;blue=uv+(rayB.xy/max(-rayB.z,.3)*path+drift)*axis;
  }
@@ -137,11 +147,11 @@ vec3 selectedMaterial(vec2 d,vec2 grad,float depth){
  }
  vec3 luma=vec3(.2126,.7152,.0722);float luminance=dot(c,luma);c=mix(vec3(luminance),c,styleBody.z);c=((c-.5)*styleTone.y+.5)*styleTone.x;
  float tint=styleTint.a;
- if(styleVeil.z>.001){float target=.5;if(styleVeil.y>.001){float l=dot(materialSample(uv),luma),a=dot(materialSample(uv+axis*vec2(12.,8.)),luma),b=dot(materialSample(uv-axis*vec2(12.,8.)),luma);float activity=clamp(abs(a-b)*2.4+abs(l-(a+b)*.5)*1.3+(1.-l)*.12,0.,1.);target=mix(.5,activity,styleVeil.y);}tint+=mix(styleVeil.w,styleExtra.x,target)*styleVeil.z;}
+ if(styleVeil.z>.001){float target=.5;if(styleVeil.y>.001){float l=dot(materialSample(uv),luma),a=dot(materialSample(uv+axis*vec2(12.,8.)),luma),b=dot(materialSample(uv-axis*vec2(12.,8.)),luma);float activity=clamp(abs(a-b)*2.4+abs(l-(a+b)*.5)*1.3+(1.-l)*.12,0.,1.);target=mix(.5,pearl?1.-smoothstep(0.,.4,luminance):activity,styleVeil.y);}tint+=mix(styleVeil.w,styleExtra.x,target)*styleVeil.z;}
  c=mix(c,styleTint.rgb,clamp(tint,0.,1.));
  float fresnel=.04+.96*pow(1.-normal.z,5.);vec3 reflected=materialSample(uv+grad*axis*bevel*1.6);
  c=mix(c,reflected,fresnel*styleLight.x*edge);
- float key=pow(max(dot(grad,normalize(vec2(-.65,-.85)+pointer*hover*.16)),0.),3.);
+ float key=pow(max(dot(grad,normalize(vec2(-.65,-.85)+pointer*hover*(pearl?.4:.16))),0.),3.);
  float fineRim=exp(-pow((depth-.65)/.65,2.));c+=max(vec3(0.),vec3(1.)-c)*fineRim*styleLight.y*(.15+.85*key);
  c-=edge*edge*(1.-key)*styleLight.z*.11;
  c*=1.-press*edge*.025;
@@ -229,7 +239,12 @@ void main(){vec2 p=vec2(uv.x,1.-uv.y)*size;vec3 original=optical>.5?texture2D(sc
  float edgeBand=exp(-pow((depth-1.2)/.95,2.));
  float light=smoothstep(.58,.9,dot(original,vec3(.2126,.7152,.0722)));
  c+=mix(flowingColor,(flowingColor-1.)*.68,light)*following*hover*(edgeBand*.65+exp(-depth/4.)*.09);
- result=mix(original,c,material*(styleEnabled>.5?styleVeil.x:1.));}
+ float strength=material*(styleEnabled>.5?styleVeil.x:1.);
+ result=mix(original,c,strength);
+ if(adaptiveInk>0.){
+  float spread=styleEnabled>.5?styleBody.y:.5;
+  result=pgTextSurface(result,uv,size/adaptiveInk,depth/adaptiveInk,spread,strength,astro);
+ }}
  if(opaqueSurface>.5){result=mix(original,result,coverage);coverage=1.;}
  gl_FragColor=vec4(result*coverage,coverage)*surfaceOpacity;}`;
 function fail(e){stats.errors.push(String(e));post('error:'+e);}
@@ -325,7 +340,7 @@ function drawCard(c,lean){
  one(glassProgram,'optical',opticalEnabled()?1:0);
  const preset=resolvedMaterial(c.glassStyle===undefined?glassStyle:c.glassStyle),selected=preset&&!preset.legacy;
  one(glassProgram,'styleEnabled',selected?1:0);
- if(selected){gl.uniform4f(loc(glassProgram,'styleShape'),preset.bevel,preset.refraction,preset.ior,preset.dispersion);gl.uniform4f(loc(glassProgram,'styleBody'),preset.blur,preset.diffusion,preset.saturation,preset.grain);gl.uniform4fv(loc(glassProgram,'styleTint'),preset.tint);gl.uniform4f(loc(glassProgram,'styleLight'),preset.reflection,preset.highlight,preset.shadow,0);gl.uniform4f(loc(glassProgram,'styleTone'),preset.brightness,preset.contrast,preset.edge,preset.power);gl.uniform4f(loc(glassProgram,'styleVeil'),preset.opacity,preset.adaptive,preset.density,preset.tintMin);two(glassProgram,'styleExtra',preset.tintMax,preset.model==='glasswork'?1:0);}
+ if(selected){gl.uniform4f(loc(glassProgram,'styleShape'),preset.bevel,preset.refraction,preset.ior,preset.dispersion);gl.uniform4f(loc(glassProgram,'styleBody'),preset.blur,preset.diffusion,preset.saturation,preset.grain);gl.uniform4fv(loc(glassProgram,'styleTint'),preset.tint);gl.uniform4f(loc(glassProgram,'styleLight'),preset.reflection,preset.highlight,preset.shadow,0);gl.uniform4f(loc(glassProgram,'styleTone'),preset.brightness,preset.contrast,preset.edge,preset.power);gl.uniform4f(loc(glassProgram,'styleVeil'),preset.opacity,preset.adaptive,preset.density,preset.tintMin);two(glassProgram,'styleExtra',preset.tintMax,preset.model==='serpantinum'?2:preset.model==='glasswork'?1:0);}
  const now=performance.now()/1000,heads=new Float32Array(20),dirs=new Float32Array(10);
  two(glassProgram,'pointer',lean.px||0,lean.py||0);
  const liquid=liquidShape(c);one(glassProgram,'liquidAmplitude',liquid.amplitude);one(glassProgram,'liquidDirection',liquid.direction);
@@ -340,6 +355,7 @@ function drawCard(c,lean){
  }}
 function render(){if(!loaded||gl.isContextLost())return;const started=performance.now();if(sceneDirty)composeScene();gl.viewport(0,0,width,height);use(glassProgram);bind(glassProgram,'scene',scene,0);bind(glassProgram,'wallpaper',wallpaper,1);two(glassProgram,'size',width,height);two(glassProgram,'sceneSize',sceneWidth,sceneHeight);two(glassProgram,'origin',originX,originY);one(glassProgram,'astro',theme==='Astro'?1:0);one(glassProgram,'material',material);gl.disable(gl.BLEND);gl.disable(gl.SCISSOR_TEST);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.enable(gl.SCISSOR_TEST);
 
+ one(glassProgram,'adaptiveInk',cards.some(c=>c.adaptiveInk)?devicePixelRatio:0);
  surfaceCards=measureSurfaces();const outlines=[];
  for(const c of cards.concat(surfaceCards)){const v=leans.get(c.name)||{x:0,y:0};drawCard(c,v);if(c.name!=='Dock'&&!c.surface){
   // Desktop glass already has transparent shader coverage; its HWND only needs the motion envelope.

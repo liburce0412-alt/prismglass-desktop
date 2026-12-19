@@ -1,0 +1,46 @@
+/* The desktop lens handles contrast against the sampled scene. These are
+   foreground states shared by the workspace, the editor and both sidebars. */
+body {
+  color-scheme: light;
+  --pg-ink: #162c49;
+  --pg-soft: #344968;
+  --pg-quiet: #415876;
+  --pg-accent: #145fc5;
+  --pg-on-accent: #fff;
+  --pg-primary: #1365cf;
+  --pg-focus: #196ddb;
+  --pg-danger: #a41b35;
+  --pg-stroke: rgb(23 57 98 / 14%);
+  --pg-shine: rgb(255 255 255 / 44%);
+  --pg-control: rgb(255 255 255 / 16%);
+  --pg-card: rgb(255 255 255 / 14%);
+  --pg-raised: rgb(255 255 255 / 36%);
+  --pg-input: rgb(255 255 255 / 32%);
+  --pg-hover: rgb(34 108 206 / 11%);
+  --pg-selected: rgb(24 108 220 / 17%);
+  --pg-canvas: rgb(243 249 255 / 3%);
+  --pg-rail: rgb(70 116 173 / 8%);
+  --pg-popup: rgb(237 245 255 / 96%);
+}
+body[data-theme=Astro] {
+  color-scheme: dark;
+  --pg-ink: #f2f6ff;
+  --pg-soft: #c2cde1;
+  --pg-quiet: #b4c4db;
+  --pg-accent: #95ccff;
+  --pg-on-accent: #fff;
+  --pg-primary: #2669c8;
+  --pg-focus: #90c1ff;
+  --pg-danger: #ffafaa;
+  --pg-stroke: rgb(211 229 255 / 15%);
+  --pg-shine: rgb(244 249 255 / 16%);
+  --pg-control: rgb(181 211 250 / 10%);
+  --pg-card: rgb(181 211 250 / 8%);
+  --pg-raised: rgb(181 211 250 / 18%);
+  --pg-input: rgb(8 17 35 / 22%);
+  --pg-hover: rgb(165 207 255 / 14%);
+  --pg-selected: rgb(116 180 255 / 23%);
+  --pg-canvas: rgb(10 19 33 / 3%);
+  --pg-rail: rgb(7 17 32 / 12%);
+  --pg-popup: rgb(25 38 60 / 97%);
+}

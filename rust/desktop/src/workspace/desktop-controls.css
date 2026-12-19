@@ -1,0 +1,27 @@
+/* Keep the native input's keyboard, pointer capture and value semantics.
+   The thumb centre travels over the available width minus one diameter. */
+@media (forced-colors:none){
+  body input[type=range]{
+    appearance:none;cursor:pointer;background:transparent;
+    --fill:calc(8px + (100% - 16px) * var(--fraction,0));
+    --progress:color-mix(in srgb,var(--pg-primary) 70%,var(--pg-accent))
+  }
+  body input[type=range]::-webkit-slider-runnable-track{
+    height:5px;border-radius:5px;
+    background:linear-gradient(to right,var(--progress) var(--fill),var(--pg-stroke) var(--fill))
+  }
+  body input[type=range]::-webkit-slider-thumb{
+    appearance:none;width:16px;height:16px;margin-top:-5.5px;border-radius:50%;
+    background:var(--pg-on-accent);border:2px solid var(--pg-primary);
+    box-shadow:0 1px 3px #08214548,0 2px 6px #0821451c
+  }
+  body input[type=range]:enabled:hover::-webkit-slider-thumb{border-color:var(--pg-focus)}
+}
+@media(prefers-reduced-motion:no-preference) and (forced-colors:none){
+  body:not(.motion-paused,.manual-pause,.reduced-motion,[data-reduced-motion=true]) input[type=range]::-webkit-slider-thumb{
+    transition:transform .28s cubic-bezier(.2,1.65,.4,1)
+  }
+  body:not(.motion-paused,.manual-pause,.reduced-motion,[data-reduced-motion=true]) input[type=range]:enabled:active::-webkit-slider-thumb{
+    transform:scale(1.27,1.1);transition-duration:.08s
+  }
+}

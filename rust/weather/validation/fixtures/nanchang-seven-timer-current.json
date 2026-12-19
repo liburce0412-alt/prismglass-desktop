@@ -1,0 +1,13 @@
+{
+  "fetchedAt": 1795250179779,
+  "civil": {
+    "product": "civil",
+    "init": "2026112100",
+    "dataseries": [{"timepoint":6,"cloudcover":1,"lifted_index":15,"prec_type":"none","prec_amount":0,"temp2m":16,"rh2m":"34%","wind10m":{"direction":"SE","speed":2},"weather":"clearday"}]
+  },
+  "daily": {
+    "product": "civillight",
+    "init": "2026112100",
+    "dataseries": [{"date":20261121,"weather":"clear","temp2m":{"max":16,"min":10},"wind10m_max":2}]
+  }
+}

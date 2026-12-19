@@ -1,0 +1,4 @@
+{"product":"civillight","init":"2026112100","dataseries":[
+  {"date":20261121,"weather":"clear","temp2m":{"max":16,"min":10}},
+  {"date":20261122,"weather":"cloudy","temp2m":{"max":15,"min":8}}
+]}
