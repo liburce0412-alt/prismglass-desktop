@@ -46,9 +46,11 @@ use windows::{
     core::{PCWSTR, w},
 };
 
+#[cfg(test)]
+use crate::model::Task;
 use crate::{
     Daylight, Theme, WidgetKind as Kind,
-    model::{Layout, State, Task, cadence, illumination, parse_date, valid_title},
+    model::{Layout, State, cadence, illumination, parse_date, valid_title},
 };
 use canvas::{Canvas, Raster, error};
 use draw::{Frame, Media, Metrics};
@@ -126,13 +128,11 @@ pub enum SidebarAction {
     CompleteTask(String),
     ToggleTask {
         index: usize,
-        title: String,
-        done: bool,
+        expected: Vec<(String, bool)>,
     },
     RemoveTask {
         index: usize,
-        title: String,
-        done: bool,
+        expected: Vec<(String, bool)>,
     },
     AddLink {
         title: String,

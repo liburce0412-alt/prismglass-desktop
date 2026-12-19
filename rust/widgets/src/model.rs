@@ -544,6 +544,44 @@ impl State {
         }
         Ok(())
     }
+    pub(crate) fn add_task(&mut self, value: &str) -> io::Result<()> {
+        let title = value.trim().to_owned();
+        if !valid_title(&title) || self.data.tasks.len() >= 50 {
+            return Err(io::Error::other("事项最多 50 条，每条不超过 120 字。"));
+        }
+        self.edit(|data| {
+            data.tasks.push(Task { title, done: false });
+            Ok(())
+        })
+    }
+
+    /// Recheck the workbench snapshot on the widget owner thread before
+    /// changing an index. Checking the whole list catches positional shifts
+    /// even when two rows share the same text and completion flag.
+    pub(crate) fn change_task(
+        &mut self,
+        index: usize,
+        expected: &[(String, bool)],
+        remove: bool,
+    ) -> io::Result<()> {
+        self.edit(|data| {
+            if data.tasks.len() != expected.len()
+                || index >= expected.len()
+                || data.tasks.iter().zip(expected).any(|(task, (title, done))| {
+                    &task.title != title || task.done != *done
+                })
+            {
+                return Err(io::Error::other("待办已更新，请刷新后重试"));
+            }
+            if remove {
+                data.tasks.remove(index);
+            } else {
+                data.tasks[index].done = !data.tasks[index].done;
+            }
+            Ok(())
+        })
+    }
+
     pub(crate) fn add_link(&mut self, title: &str, url: &str) -> io::Result<()> {
         let link = Link::from_fields(title, url)?;
         self.edit(|data| {
@@ -665,6 +703,47 @@ pub(crate) fn illumination(timestamp: f64) -> (f64, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidebar_tasks_toggle_remove_and_reopen_with_duplicate_titles() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("widgets.json");
+        let mut state = State::open(root.path())?;
+        state.add_task("首项")?;
+        state.add_task("同名")?;
+        state.add_task("同名")?;
+        let before = vec![("首项".into(), false), ("同名".into(), false), ("同名".into(), false)];
+        state.change_task(1, &before, false)?;
+        let done = vec![("首项".into(), false), ("同名".into(), true), ("同名".into(), false)];
+        let after_toggle = fs::read(&file)?;
+        assert!(state.change_task(1, &before, true).is_err());
+        assert_eq!(fs::read(&file)?, after_toggle);
+        state.change_task(2, &done, true)?;
+        let after_remove = fs::read(&file)?;
+        assert!(state.change_task(1, &done, true).is_err());
+        assert_eq!(fs::read(&file)?, after_remove);
+        drop(state);
+        let snapshot = sidebar_summary(root.path())?;
+        assert_eq!(snapshot.task_items, [("首项".into(), false), ("同名".into(), true)]);
+        assert_eq!(snapshot.open_tasks, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn sidebar_task_write_failure_preserves_current_rows_for_retry() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let file = root.path().join("widgets.json");
+        let mut state = State::open(root.path())?;
+        // Force actual replace failure without modifying any external file or permissions.
+        fs::create_dir(&file)?;
+        assert!(state.add_task("待重试").is_err());
+        assert!(state.data.tasks.is_empty());
+        fs::remove_dir(&file)?;
+        state.add_task("待重试")?;
+        drop(state);
+        assert_eq!(sidebar_summary(root.path())?.task_items, [("待重试".into(), false)]);
+        Ok(())
+    }
 
     #[test]
     fn edit_bookmark_in_place_at_limit_and_persist_it_after_reopen() -> io::Result<()> {
