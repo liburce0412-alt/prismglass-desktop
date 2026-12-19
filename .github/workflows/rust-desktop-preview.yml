@@ -39,7 +39,9 @@ jobs:
           python -B rust/desktop/tests/test_update_consent.py
           python -B rust/desktop/tests/test_sidebar_tasks.py
           python -B rust/desktop/tests/test_offline_monitors.py
+          python -B rust/desktop/tests/test_settings_revision.py
           python -B rust/desktop/tests/test_sidebar_calendar.py
+          python -B rust/desktop/tests/test_weather_sidebar.py
           python -B rust/desktop/tests/test_material_pixels.py
           python -B rust/desktop/tests/test_editor_pause.py
   candidate:
@@ -89,9 +91,15 @@ jobs:
           # or a private test desktop. Do not run capture or physical-host suites.
           $cases = @(
             @('prismglass-desktop','--bin','prismglass-desktop','local_tools::tests::cancel_owned_ocr_child_and_retry_with_a_new_job'),
+            @('prismglass-desktop','--bin','prismglass-desktop','weather::tests::saved_msn_observation_matches_across_desktop_widget_and_sidebar'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::workspace::system::tests::keyboard_shortcut_contract'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::workspace::system::tests::startup_preserves_unrelated_shortcuts'),
             @('prismglass-desktop','--bin','prismglass-desktop','stage::singleton_tests::stage_enrollment_and_split_preserve_windows_until_activation'),
+            @('prismglass-desktop','--bin','prismglass-desktop','stage::singleton_tests::split_plans_original_bounds_for_both_windows_and_prunes_closed_groups'),
             @('prismglass-desktop','--bin','prismglass-desktop','stage::eligibility_tests::non_minimizable_window_is_rejected_before_grouping_or_applying_a_transition'),
             @('prismglass-desktop','--bin','prismglass-desktop','host::workspace::settings::monitor_tests::offline_dock_roundtrip_only_touches_the_target_and_preserves_prior_bytes'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::workspace::settings::monitor_tests::workbench_rejects_disk_settings_changed_by_a_second_writer'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::workspace::settings::monitor_tests::workbench_dock_edit_cannot_replace_newer_file_when_saving_or_rolling_back'),
             @('prismglass-desktop','--bin','prismglass-desktop','lyrics::tests::consent_and_all_eight_styles_persist_in_preview_settings'),
             @('prismglass-desktop','--bin','prismglass-desktop','lyrics::tests::lrclib_requires_matching_version_escapes_metadata_and_rejects_wrong_timings'),
             @('prismglass-desktop','--bin','prismglass-desktop','lyrics::tests::qq_uses_one_verified_mid_and_rejects_ambiguous_or_missing_details'),
@@ -111,6 +119,7 @@ jobs:
             @('prismglass-desktop','--bin','prismglass-desktop','host::sidebars::web::tests::calendar_uses_the_programmatic_left_sidebar_page_only'),
             @('prismglass-desktop','--bin','prismglass-desktop','host::sidebars::commands::tests::task_row_actions_require_generation_and_the_rendered_row'),
             @('prismglass-widgets','--lib','','native::native_tests::isolated_sidebar_updates_share_personal_data_without_overwriting_a_draft'),
+            @('prismglass-widgets','--lib','','native::native_tests::workbench_settings_compare_on_widget_owner_then_allow_reviewed_retry'),
             @('prismglass-widgets','--lib','','native::native_tests::restored_static_widget_has_a_frame_and_repeated_sync_leaves_settings_at_rest')
           )
           $discovered = @{}
@@ -203,6 +212,33 @@ jobs:
       - name: Exercise Unicode shortcut reader positive and negative controls
         if: "${{ !cancelled() && steps.package.outcome == 'success' }}"
         run: ./rust/validation/Test-InstallerShortcut.ps1
+      - name: Verify same-version repair and preserve separate configuration
+        if: "${{ !cancelled() && steps.package.outcome == 'success' }}"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./rust/validation/Test-InstallerRepairProof.ps1
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'Disposable GitHub-hosted Windows runner required' }
+          $out = Join-Path $env:RUNNER_TEMP 'rust-desktop-candidate'
+          $export = Join-Path $out 'export'
+          $candidate = Get-Content -LiteralPath "$export/candidate.json" -Raw | ConvertFrom-Json
+          $id = $candidate.release
+          $setup = Join-Path $export $candidate.setup
+          $logs = Join-Path $out 'same-version-repair'
+          ./rust/validation/Test-ProductInstallers.ps1 -Product Desktop -DesktopSetup $setup -ScratchParent $env:RUNNER_TEMP -EvidenceDirectory $logs -InstallerIdentityOnly -SameVersionRepair
+          $record = Join-Path $logs 'installed-desktop.json'
+          $proof = (Get-Content -LiteralPath $record -Raw | ConvertFrom-Json).sameVersionRepair
+          if (!$proof -or $proof.release.product -cne $id.product -or $proof.release.version -cne $id.version -or $proof.release.build -cne $id.build -or
+              $proof.sameInstallerSha256 -cne $candidate.setupSha256.ToLowerInvariant() -or $proof.repairedOwnedAsset.name -cne 'LICENSE.txt' -or
+              $proof.repairedOwnedAsset.expectedSha256 -cnotmatch '^[0-9a-f]{64}$' -or $proof.nativeReadinessChecked -ne $false -or
+              $proof.optionalDesktopShortcutCreated -ne $false -or $proof.optionalStartupShortcutCreated -ne $false -or
+              $proof.automaticBefore -ne $true -or $proof.automaticAfter -ne $true -or $proof.uninstallPreservedAppearance -ne $true -or
+              $proof.PSObject.Properties.Name -cnotcontains 'pendingAfter' -or $null -ne $proof.pendingAfter) {
+            throw 'Missing or mismatched same-version repair proof'
+          }
+          foreach ($key in @('seed','appearance','consent')) {
+            if ($proof.sha256BeforeAndAfter.$key -cnotmatch '^[0-9a-f]{64}$') { throw "Missing repair byte comparison: $key" }
+          }
+          Copy-Item -LiteralPath $record -Destination (Join-Path $export 'same-version-installer-repair.json')
       - uses: actions/upload-artifact@v4
         if: "${{ success() && needs.portable.result == 'success' }}"
         with:
