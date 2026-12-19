@@ -1,0 +1,79 @@
+{
+  "candidate": "3fbd0c423b5a101229371819e4adbf24506a9fa6",
+  "base": "477050cda456d5fd34f78c9898d8d444a9fbd8c2",
+  "reference": "a299711d7e63a6f1386369b953f775635053fead",
+  "chromium": "143.0.7499.0 headless",
+  "actualProviderTransport": "script and offline fixture, no live endpoint calls",
+  "timezoneNegativeReplay": "Original sidebar showed 11/24 03:42 on America/Los_Angeles instead of 11-24 19:42 in the selected city (Asia/Shanghai)",
+  "browserTrace": [
+    {
+      "dpr": 1,
+      "deviceTimezone": "America/Los_Angeles",
+      "states": [
+        "msn",
+        "cached after outage",
+        "expired",
+        "same name different coordinates",
+        "independent forecast slot",
+        "restored observation"
+      ]
+    },
+    {
+      "dpr": 1.5,
+      "deviceTimezone": "Asia/Shanghai",
+      "states": [
+        "msn",
+        "cached after outage",
+        "expired",
+        "same name different coordinates",
+        "independent forecast slot",
+        "restored observation"
+      ]
+    },
+    {
+      "settingsCity": "2.0.1",
+      "checked": [
+        "direct search",
+        "cancel pending query",
+        "late reply dropped",
+        "same name disambiguation",
+        "select second indexed place",
+        "confirmed location label"
+      ]
+    },
+    {
+      "settingsCity": "Rust",
+      "checked": [
+        "offline catalog",
+        "cancel pending query",
+        "late reply dropped",
+        "same name disambiguation",
+        "select second indexed place",
+        "confirmed location label"
+      ]
+    }
+  ],
+  "weatherCrate": {
+    "passed": 13,
+    "failed": 0
+  },
+  "nodeCompatibility": {
+    "passed": 11
+  },
+  "exclusions": [
+    "live network and proxy behavior",
+    "physical desktop UI",
+    "device backlight"
+  ],
+  "notes": "The separate native cache-projection test is not marked run until actual Windows; that test does not render a window.",
+  "requestPolicyParity": {
+    "reference": "a299711:src/LiquidDesktop/WeatherLocation.cs:21-23, request-local UseProxy=false",
+    "candidate": "rust/weather/src/transport/winhttp.rs: WinHttpOpen with WINHTTP_ACCESS_TYPE_NO_PROXY",
+    "scope": "Matching request-local transport policy by source inspection; no system/PAC/VPN/proxy configuration was read or changed, no network traffic was tested."
+  },
+  "replay": [
+    "cargo test --locked -p prismglass-weather --lib",
+    "python -B rust/desktop/tests/test_weather_sidebar.py <chromium>",
+    "node tests/TestWeatherPresentation.js"
+  ]
+}
