@@ -413,7 +413,7 @@ impl Host {
         match id {
             CHANGE_PHOTO..=405 => {
                 let slot = Kind::PHOTOS[id - CHANGE_PHOTO];
-                if let Some(path) = platform::pick_photo(self.manager) {
+                if let Some(path) = platform::pick_photo(self.manager)? {
                     self.replace_photo(slot, path)?;
                     self.handle(Command::Show(slot))?;
                 }
@@ -431,17 +431,14 @@ impl Host {
             805 => self.show_personal(personal::Page::Notes)?,
             806 => self.handle(Command::LockLayout(!self.state.data.layout_locked))?,
             807 => {
-                let empty: Vec<_> = Kind::PHOTOS
-                    .into_iter()
-                    .filter(|k| !self.photos.contains_key(k))
-                    .collect();
-                let files = platform::pick_photos(self.manager);
-                if files.len() > empty.len() {
-                    return Err(io::Error::other(format!("还可添加 {} 张照片", empty.len())));
+                if self.state.photo_slots_available()?.is_empty() {
+                    return Err(io::Error::other("最多可添加 6 张独立照片，请先移除一张。"));
                 }
-                for (slot, path) in empty.into_iter().zip(files) {
-                    self.replace_photo(slot, path)?;
-                    self.handle(Command::Show(slot))?;
+                let paths = platform::pick_photos(self.manager, true)?;
+                if !paths.is_empty()
+                    && let Some(warning) = self.add_photos(paths)?
+                {
+                    return Err(io::Error::other(warning));
                 }
             }
             _ => {}

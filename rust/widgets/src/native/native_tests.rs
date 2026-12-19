@@ -1254,6 +1254,17 @@ fn isolated_sidebar_updates_share_personal_data_without_overwriting_a_draft() {
     assert_eq!(summary.open_tasks, 0);
     assert_eq!(summary.links, ["文档", "文档"]);
     assert!(summary.date.unwrap().contains("2028-02-29"));
+    // Clear from the native companion control after the sidebar write.
+    // sidebar_summary is the production source of the WebView snapshot.
+    handle.open_personal(PersonalPage::Countdown).unwrap();
+    let clear = || unsafe {
+        FindWindowExW(Some(window), None, w!("BUTTON"), w!("清除倒数日")).ok()
+    };
+    wait_until(|| clear().is_some_and(|button| unsafe { IsWindowVisible(button).as_bool() }));
+    let button = clear().unwrap();
+    unsafe { SendMessageW(button, BM_CLICK, None, None); }
+    wait_until(|| crate::sidebar_summary(root).is_ok_and(|current| current.date.is_none()));
+    assert!(saved(root).unwrap().target.is_none());
     assert_eq!(summary.task_items, [("校对".to_owned(), true)]);
     let toggle = || SidebarAction::ToggleTask {
         index: 0,
@@ -2752,4 +2763,167 @@ fn workbench_settings_compare_on_widget_owner_then_allow_reviewed_retry() {
     assert_eq!(confirmed.auto_hide, vec![Kind::Battery]);
     handle.close().unwrap();
     handle.wait().unwrap();
+}
+
+#[test]
+fn silent_hourglass_pauses_resumes_and_expires_while_hidden() {
+    let _windows = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let make_options = || {
+        let mut options = WidgetOptions::new(root.to_owned());
+        options.display_scope = Some(RECT { left: 100, top: 100, right: 1100, bottom: 900 });
+        options.lifecycle_fixture = true;
+        options
+    };
+    let mut options = make_options();
+    let _desktop = PrivateDesktop::new(&mut options).unwrap();
+    let private = options.desktop;
+    // A normal 15-minute hourglass, with a short remaining interval
+    // constructed using its real pause model. No OS clock change.
+    let mut state = State::open(root).unwrap();
+    let now_ms = now();
+    let near_end = 5_000;
+    state.data.reduced_motion = true;
+    state.data.hourglass.set_minutes(15);
+    state.data.hourglass.toggle(now_ms - (900_000 - near_end));
+    state.data.hourglass.toggle(now_ms);
+    state.save().unwrap();
+    drop(state);
+
+    let read = || saved(root).expect("hourglass state not persisted").hourglass;
+    let click = |handle: &WidgetHandle, x: i32| {
+        wait_until(|| visibility(handle, Kind::Hourglass));
+        let hwnd = frame(handle, Kind::Hourglass).unwrap().0;
+        let mut pid = 0;
+        let dpi = unsafe {
+            assert_ne!(GetWindowThreadProcessId(hwnd, Some(&mut pid)), 0);
+            assert_eq!(pid, std::process::id());
+            i32::try_from(GetDpiForWindow(hwnd)).unwrap()
+        };
+        assert!(dpi > 0);
+        let pos = LPARAM((((174 * dpi + 48) / 96) as isize) << 16 | ((x * dpi + 48) / 96) as isize);
+        unsafe {
+            SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pos));
+            SendMessageW(hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(pos));
+        }
+    };
+
+    let handle = start(options).unwrap();
+    handle.apply_settings(Some(vec![Kind::Hourglass]), None, None).unwrap();
+    assert_eq!(read().remaining_ms(now()), near_end);
+    click(&handle, 48);
+    assert!(read().running());
+    click(&handle, 48);
+    let paused = read();
+    let remaining = paused.remaining_ms(now());
+    assert!(!paused.running() && (1..=near_end).contains(&remaining));
+    assert_eq!(paused.completed(), 0);
+    handle.close().unwrap();
+    handle.wait().unwrap();
+
+    let reopen = || {
+        let mut options = make_options();
+        options.desktop = private;
+        start(options).unwrap()
+    };
+    let handle = reopen();
+    assert_eq!(read().remaining_ms(now()), remaining);
+    assert!(!read().running());
+    click(&handle, 48);
+    assert!(read().running());
+    handle.apply_settings(Some(vec![]), None, None).unwrap();
+    wait_until(|| !visibility(&handle, Kind::Hourglass));
+    assert!(read().running(), "hourglass expired before it was hidden");
+    let wait = Instant::now() + Duration::from_secs(9);
+    loop {
+        let state = read();
+        if !state.running() {
+            assert_eq!(state.remaining_ms(now()), 0);
+            assert_eq!(state.completed(), 1);
+            break;
+        }
+        assert!(Instant::now() < wait, "hidden hourglass did not expire through its timer");
+        thread::sleep(Duration::from_millis(35));
+    }
+    handle.close().unwrap();
+    handle.wait().unwrap();
+
+    let handle = reopen();
+    assert!(!visibility(&handle, Kind::Hourglass));
+    assert_eq!(read().completed(), 1);
+    handle.apply_settings(Some(vec![Kind::Hourglass]), None, None).unwrap();
+    click(&handle, 196);
+    let reset = read();
+    assert!(!reset.running());
+    assert_eq!(reset.remaining_ms(now()), 900_000);
+    assert_eq!(reset.completed(), 1);
+    handle.close().unwrap();
+    handle.wait().unwrap();
+    println!("SILENT_HOURGLASS pause_reopen_resume=true hidden_expiry=true completed_once=true reset=true");
+}
+
+
+#[test]
+#[ignore = "Own non-input Windows desktop; generated local photos only, no screen reads"]
+fn managed_photo_selection_is_atomic_restarts_and_replaces_only_one_slot() {
+    let _window = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("widgets");
+    let selected: Vec<_> = [
+        ("蓝色 card.png", 5, 4),
+        ("第二张.png", 4, 5),
+        ("third.png", 6, 4),
+        ("fourth.png", 4, 6),
+        ("fifth.png", 7, 4),
+        ("sixth.png", 4, 7),
+    ].into_iter().map(|(name, w, h)| {
+        let file = directory.path().join(name);
+        photo(&file, w, h);
+        file
+    }).collect();
+    let invalid = directory.path().join("invalid.png");
+    fs::write(&invalid, b"this is not a PNG").unwrap();
+    let fixtures = |files: &[PathBuf]| files.iter().map(|p| fs::read(p).unwrap()).collect::<Vec<_>>();
+    let originals = fixtures(&selected);
+
+    let mut options = WidgetOptions::new(root.clone());
+    options.lifecycle_fixture = true;
+    options.display_scope = Some(RECT::default());
+    let _desktop = PrivateDesktop::new(&mut options).unwrap();
+    let mut next = WidgetOptions::new(root.clone());
+    next.lifecycle_fixture = true;
+    next.display_scope = options.display_scope;
+    next.desktop = options.desktop;
+    let handle = start(options).unwrap();
+    let change = |handle: &WidgetHandle, operation| {
+        handle.change_photos(operation).unwrap().recv_timeout(Duration::from_secs(4)).unwrap()
+    };
+    assert!(change(&handle, PhotoChange::Add(vec![selected[0].clone(), invalid])).is_err());
+    assert!(crate::widget_settings(&root).unwrap().photos.is_empty());
+    assert!(change(&handle, PhotoChange::Add(vec![selected[0].clone(); 7])).is_err());
+    assert!(crate::widget_settings(&root).unwrap().photos.is_empty());
+
+    assert_eq!(change(&handle, PhotoChange::Add(selected.clone())).unwrap(), None);
+    let saved = crate::widget_settings(&root).unwrap();
+    assert_eq!(saved.visible, Kind::PHOTOS);
+    let paths: Vec<_> = saved.photos.into_iter().map(|(_, path)| path).collect();
+    assert_eq!(fixtures(&paths), originals);
+    assert!(change(&handle, PhotoChange::Add(vec![selected[0].clone()])).is_err());
+    assert_eq!(fixtures(&paths), originals);
+    drop(handle);
+
+    let restarted = start(next).unwrap();
+    let restored = crate::widget_settings(&root).unwrap();
+    assert_eq!(restored.visible, Kind::PHOTOS);
+    assert_eq!(restored.photos.into_iter().map(|(_, path)| path).collect::<Vec<_>>(), paths);
+    assert_eq!(change(&restarted, PhotoChange::Replace(Kind::Photo, selected[1].clone())).unwrap(), None);
+    let mut expected = originals.clone();
+    expected[0] = originals[1].clone();
+    assert_eq!(fixtures(&paths), expected);
+    assert_eq!(fixtures(&selected), originals);
+    assert_eq!(change(&restarted, PhotoChange::Remove(Kind::Photo)).unwrap(), None);
+    assert_eq!(crate::widget_settings(&root).unwrap().photos.len(), 5);
+    assert!(!paths[0].exists());
+    assert_eq!(fixtures(&paths[1..]), originals[1..]);
 }
