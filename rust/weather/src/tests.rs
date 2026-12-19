@@ -58,6 +58,12 @@ fn msn_is_first_and_its_current_local_day_survives_a_cache_only_restart() {
     assert_eq!(sample.sunset.as_deref(), Some("2026-11-24T17:21"));
     let stored = cache::load(dir.path(), &place).unwrap().unwrap();
     assert_eq!(stored.updated_at, sample.updated_at);
+    for forecast in [&sample, &stored] {
+        assert_eq!(forecast.source_label(), "微软天气 · 中国天气网");
+        assert_eq!(forecast.sample_local_label().as_deref(), Some("11-24 19:42"));
+    }
+    let expired = cached(&place, dir.path(), now + 2 * HOUR, None, vec![]);
+    assert_eq!(expired.forecast.unwrap().sample_local_label().as_deref(), Some("11-24 19:42"));
     assert_ne!(sample.updated_at, sample.fetched_at);
     let data = fs::read_to_string(dir.path().join("forecast-28.68396-115.85306.json")).unwrap();
     assert!(!data.contains("do-not-cache-profile"));
