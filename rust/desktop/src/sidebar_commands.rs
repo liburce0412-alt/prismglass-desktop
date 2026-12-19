@@ -104,13 +104,21 @@ fn widget_action(state: &payload::Values, action: &str, data: &Value) -> Result<
             text: data["value"].as_str().ok_or("无效的随手记")?.into(),
         },
         "task-add" => SidebarAction::AddTask(text.into()),
-        "task-toggle" => {
+        "task-toggle" | "task-remove" => {
             let i = index()?;
-            let (title, done) = state.tasks.get(i).ok_or("待办已更新")?;
-            SidebarAction::ToggleTask {
-                index: i,
-                title: title.clone(),
-                done: *done,
+            let conflict = "待办已更新，请刷新后重试";
+            let (title, done) = state.tasks.get(i).ok_or(conflict)?;
+            if data["revision"].as_u64() != Some(u64::from(state.task_revision))
+                || data["previousText"].as_str() != Some(title.as_str())
+                || data["previousDone"].as_bool() != Some(*done)
+            {
+                return Err(conflict.into());
+            }
+            let expected = state.tasks.clone();
+            if action == "task-remove" {
+                SidebarAction::RemoveTask { index: i, expected }
+            } else {
+                SidebarAction::ToggleTask { index: i, expected }
             }
         }
         "countdown-save" => SidebarAction::SaveDate {
@@ -326,7 +334,7 @@ impl Host<'_> {
                 );
             }
             "quota-refresh" => return self.command(index, 514),
-            "note-save" | "task-add" | "task-toggle" | "countdown-save" | "link-add"
+            "note-save" | "task-add" | "task-toggle" | "task-remove" | "countdown-save" | "link-add"
             | "link-edit" | "link-open" | "link-remove" | "link-restore" => {
                 let operation = widget_action(&page.values, action, msg)?;
                 self.tools
@@ -338,7 +346,7 @@ impl Host<'_> {
                 }
                 let scope = match action {
                     "note-save" => "notes",
-                    "task-add" | "task-toggle" => "tasks",
+                    "task-add" | "task-toggle" | "task-remove" => "tasks",
                     "countdown-save" => "countdown",
                     _ => "links",
                 };
@@ -479,6 +487,28 @@ impl Host<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn task_row_actions_require_generation_and_the_rendered_row() {
+        let mut state = payload::Values::default();
+        state.task_revision = 8;
+        state.tasks = vec![("同名".into(), true), ("同名".into(), false)];
+        assert!(widget_action(&state, "task-remove", &json!({"value":"1"})).is_err());
+        let mut message = json!({"value":"1","revision":7,"previousText":"同名","previousDone":false});
+        assert!(widget_action(&state, "task-remove", &message).is_err());
+        message["revision"] = 8.into();
+        message["value"] = "0".into();
+        assert!(widget_action(&state, "task-toggle", &message).is_err());
+        message["value"] = "1".into();
+        assert!(matches!(
+            widget_action(&state, "task-remove", &message).unwrap(),
+            SidebarAction::RemoveTask { index: 1, expected } if expected == state.tasks
+        ));
+        assert!(matches!(
+            widget_action(&state, "task-toggle", &message).unwrap(),
+            SidebarAction::ToggleTask { index: 1, expected } if expected == state.tasks
+        ));
+    }
+
     #[test]
     fn bookmark_edit_checks_the_rendered_identity_before_creating_a_native_action() {
         let mut state = payload::Values::default();
