@@ -38,3 +38,9 @@
 - `python -B rust/desktop/tests/test_bookmark_edit.py <chromium>`：实际侧栏资源与合成 WebView 消息，DPR 1 和 1.5；验证同名选择、取消、旧版隐藏、请求内容、保存失败保留草稿、重试及移除。不启动浏览器网页导航到实际收藏地址，也不验证 Win32 对话框。
 
 - `python -B rust/desktop/tests/test_sidebar_tasks.py <chromium>`：2.0.1 协议仍不显示删除、保留原切换请求；新 Rust 协议等待保存成功才清除提交内容，失败及后续草稿保留。切换和删除要求快照版本、位置和原字段一致，原生共享模型再核对整组列表，包括同名的行。便携 Rust 模型实际写入和重开测试文件；Chromium 用模拟主机，不表示原生双窗口实操通过。
+
+### 右栏倒数日、计算器与沙漏复验
+
+- `python -B rust/desktop/tests/test_personal_rail.py <chromium> [--original]`：DPR 1／1.5 的真实右栏 DOM，合成 Windows 入口分别展开并关闭五个工具页；不把 WebView 中由 Rust 隐藏的入口按钮当作 Windows 命中测试。倒数日覆盖过去、今天、未来，实际提交标题和日期、模拟失败保留草稿、重试后关闭重开。原版和修复前候选在收到空日期快照后，虽清空输入和摘要，却仍显示旧标题和日期；修复让摘要和大卡同源，并恢复空状态。`--original` 用固定 2.0.1 的实际 `shelf.js` 复现这个旧缺陷。
+- 计算器使用真实输入和回车，验证除零、缺括号、非法字符、清空、负数／小数及同一 WebView 重开。没有声称这个 WebView 保存到磁盘；原生计算器的文件模型和隔离宿主焦点／键盘验证是另外的入口。
+- `cargo test --locked -p prismglass-widgets --lib -- native::native_tests::silent_hourglass_pauses_resumes_and_expires_while_hidden --exact --nocapture`：从仍有短暂剩余时间的 15 分钟临时模型启动，在未切换的私有桌面使用实际沙漏窗口点按，检查暂停、保存、重开后的继续、窗口隐藏期间由实际 Windows 计时消息完成一次，以及再次重开与重置。未读取像素、系统声音、真实设备或用户文件；不是右栏按日期计算天数的倒数日，也不是整项实机通过。原生结果取对应 Windows runner；交叉检查不算运行。

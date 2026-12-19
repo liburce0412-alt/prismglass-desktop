@@ -51,13 +51,19 @@ function Get-PackagedPreviewReceipt([uint32]$result,[string[]]$lines) {
  $signals=@(foreach($line in $lines) {
   if($line -cmatch '^D3D11 (hardware|WARP) · Direct2D/DirectWrite · DirectComposition$') { 'backend' }
   elseif($line -ceq 'Wallpaper ready: isolated reference') { 'fixture' }
-  elseif($line -cmatch '^Win32 hit-test replay at ') { 'replay' }
+  elseif($line -ceq 'Win32 hit-test replay at owned fixture slot') { 'replay' }
   elseif($line -cmatch '^\d+\.\d+s 桌面揭示完成$') { 'presented' }
  })
  $sequence=$signals -join ','
  if($result -ne 0 -or $sequence -cne 'backend,fixture,presented,replay,fixture,presented') {
-  $codes=@([regex]::Matches(($lines -join [Environment]::NewLine),'(?i)\b0x[0-9a-f]{8}\b') | ForEach-Object Value | Select-Object -Unique -First 4)
-  throw "Packaged preview failed: exit=$result markers=$sequence HRESULT=$($codes -join ',')"
+  $codes=@([regex]::Matches(($lines -join [Environment]::NewLine),'(?i)\bHRESULT=(0x[0-9a-f]{8})\b') | ForEach-Object {$_.Groups[1].Value} | Select-Object -Unique -First 4)
+  $reportedPhases=@(foreach($line in $lines) {
+   if($line -cmatch '^PrismGlass: (preview-verify phase=(setup|first-ack|second-ack|replay-slot|replay-input|shutdown) code=[a-z-]+)(?: HRESULT=0x[0-9A-F]{8})?$') {
+    $Matches[1]
+   }
+  })
+  $phases=@($reportedPhases | Select-Object -Unique -First 4)
+  throw "Packaged preview failed: exit=$result markers=$sequence phases=$($phases -join ',') HRESULT=$($codes -join ',')"
  }
  $backend=@($lines | Where-Object {$_ -cmatch '^D3D11 (hardware|WARP) · Direct2D/DirectWrite · DirectComposition$'})[0]
  [pscustomobject]@{mode='isolated-packaged-preview';backend=$backend;fixtureLoads=2;replayedOwnHwnd=1;presentations=2;capturedScreen=$false;physicalCheck=$false}
