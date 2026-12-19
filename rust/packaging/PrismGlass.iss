@@ -39,6 +39,10 @@ Name: autostart; Description: "登录后启动{#Title}"; Flags: unchecked
 Source: "{#Launcher}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Manifest}"; DestDir: "{app}"; DestName: "seed.json"; Flags: onlyifdoesntexist
 Source: "{#Offered}"; DestDir: "{app}"; DestName: "offered.json"; Flags: ignoreversion
+#if Product == "prismglass-desktop"
+; A separately launched installer is an explicit manual upgrade, not a network offer.
+Source: "{#Offered}"; DestDir: "{app}"; DestName: "installer-offered.json"; Flags: ignoreversion
+#endif
 Source: "{#Icon}"; DestDir: "{app}"; DestName: "PrismGlass.ico"; Flags: ignoreversion
 Source: "{#Manifest}"; DestDir: "{app}\versions\{#Version}-{#Build}"; DestName: "manifest.json"; Flags: ignoreversion
 #include FileList
@@ -60,6 +64,7 @@ Type: files; Name: "{app}\offered.json"
 Type: files; Name: "{app}\download.lock"
 Type: files; Name: "{app}\host.lock"
 Type: files; Name: "{app}\updates-disabled"
+Type: files; Name: "{app}\updates-enabled"
 Type: files; Name: "{app}\last-update-error.txt"
 Type: dirifempty; Name: "{app}\versions"
 

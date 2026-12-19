@@ -817,7 +817,7 @@ impl View {
         Ok(())
     }
 
-    fn commit(&mut self, data: Library) -> Result<()> {
+    fn commit(&mut self, mut data: Library) -> Result<()> {
         data.save(&self.root)?;
         self.assets = data;
         Ok(())
@@ -1197,37 +1197,24 @@ impl View {
     }
 
     fn add_entry(&mut self, path: PathBuf) -> Result<()> {
+        let entry = library::discover_entry(path).ok_or("无法读取所选入口")?;
         let mut data = self.assets.clone();
-        if !data.added.contains(&path) {
-            data.added.push(path.clone());
-        }
-        if let Some(item) = library::discover_entry(path) {
-            data.excluded.remove(&item.id);
-        }
+        data.apply_pick(&self.entries, None, &entry)?;
         self.commit(data)?;
         self.pieces_changed()
     }
 
     fn repair(&mut self, item: usize) -> Result<()> {
-        let Some(path) = file(self.window)? else {
-            return Ok(());
+        let old = &self.entries[item];
+        let path = if old.kind == Kind::Directory {
+            folder(self.window)?
+        } else {
+            file(self.window)?
         };
-        let entry = library::discover_entry(path.clone()).ok_or("无法读取所选入口")?;
-        let old = self.entries[item].id.clone();
+        let Some(path) = path else { return Ok(()) };
+        let entry = library::discover_entry(path).ok_or("无法读取所选入口")?;
         let mut data = self.assets.clone();
-        data.excluded.insert(old.clone());
-        data.excluded.remove(&entry.id);
-        data.added.retain(|saved| saved != &self.entries[item].path);
-        data.added.push(path);
-        if let Some(alias) = data.aliases.remove(&old) {
-            data.aliases.insert(entry.id.clone(), alias);
-        }
-        if let Some(category) = data.assignments.remove(&old) {
-            data.assignments.insert(entry.id.clone(), category);
-        }
-        if let Some(folder) = data.locations.remove(&old) {
-            data.locations.insert(entry.id, folder);
-        }
+        data.apply_pick(&self.entries, Some(old), &entry)?;
         self.commit(data)?;
         self.pieces_changed()
     }
@@ -1421,7 +1408,7 @@ impl View {
                 let item = &self.entries[index];
                 let mut data = self.assets.clone();
                 data.excluded.insert(item.id.clone());
-                data.added.retain(|path| path != &item.path);
+                data.forget_path(&item.path);
                 data.locations.remove(&item.id);
                 self.commit(data)?;
                 self.search();
@@ -2507,6 +2494,17 @@ impl AppCenter {
             view.backdrop_sample = None;
         }
         view.dialog = None;
+        let root = view.root.clone();
+        match view.assets.reload_changed(&root) {
+            Ok(true) => {
+                view.entries.clear();
+                view.icons.clear();
+                view.pending = None;
+                view.last_scan = None;
+            }
+            Err(error) => view.notice = error.to_string(),
+            Ok(false) => (),
+        }
         view.search();
         if view
             .last_scan

@@ -71,7 +71,15 @@ pub(crate) fn launch_command(launcher: &Path, arguments: &[&str]) -> Result<Stri
 }
 
 fn details(launcher: &Path, check: bool) -> Result<String> {
-    let staged = check && run(launcher, "--check-updates")?.trim() == "staged=true";
+    let checked = if check {
+        run(launcher, "--check-updates")?
+    } else {
+        String::new()
+    };
+    let staged = checked.lines().any(|line| line == "staged=true");
+    let available = checked
+        .lines()
+        .find_map(|line| line.strip_prefix("available="));
     let status: serde_json::Value = serde_json::from_str(&run(launcher, "--update-status")?)?;
     let active = status["active"]["version"]
         .as_str()
@@ -92,6 +100,10 @@ fn details(launcher: &Path, check: bool) -> Result<String> {
             "待启用更新"
         };
         lines.push(format!("{label} {pending} · 下次启动时试用"));
+    } else if let Some(version) = available {
+        lines.push(format!(
+            "发现版本 {version}，未暂存。可在“检查更新”开启自动更新后重试。"
+        ));
     } else if check {
         lines.push("检查完成，当前无待启用更新".into());
     }

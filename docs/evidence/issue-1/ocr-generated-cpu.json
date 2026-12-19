@@ -1,0 +1,106 @@
+{
+  "openvino": "2026.4.1-22982-e213a147257-releases/2026/4",
+  "opencv": "5.0.0",
+  "font": [
+    "DejaVu Sans",
+    "Bold"
+  ],
+  "device": "CPU",
+  "absentNPU": "explicit unavailable-device error (no silent CPU fallback)",
+  "images": "Synthetic, generated in memory",
+  "models": {
+    "ocr-det.onnx": "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae",
+    "ocr-rec.onnx": "5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5"
+  },
+  "cases": [
+    {
+      "case": "wide",
+      "size": [
+        1200,
+        230
+      ],
+      "ink": [
+        109,
+        77,
+        629,
+        131
+      ],
+      "recognized": "PRISMGLASS",
+      "box": [
+        [
+          98,
+          56
+        ],
+        [
+          642,
+          56
+        ],
+        [
+          642,
+          148
+        ],
+        [
+          98,
+          148
+        ]
+      ],
+      "inkCoverage": 1.0,
+      "boxIoU": 0.561
+    },
+    {
+      "case": "tall",
+      "size": [
+        800,
+        1800
+      ],
+      "ink": [
+        117,
+        1144,
+        637,
+        1198
+      ],
+      "recognized": "PRISMGLASS",
+      "box": [
+        [
+          110,
+          1126
+        ],
+        [
+          643,
+          1126
+        ],
+        [
+          643,
+          1212
+        ],
+        [
+          110,
+          1212
+        ]
+      ],
+      "inkCoverage": 1.0,
+      "boxIoU": 0.613
+    }
+  ],
+  "blank": {
+    "uniformRGB": [
+      [
+        255,
+        255,
+        255
+      ],
+      [
+        0,
+        0,
+        0
+      ],
+      [
+        53,
+        106,
+        167
+      ]
+    ],
+    "result": "no text or boxes"
+  },
+  "excluded": "Windows selection/cancel, NPU if device is CPU, other layouts and real screen"
+}

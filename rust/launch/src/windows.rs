@@ -2,7 +2,7 @@ use super::*;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{
     env,
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     io,
     os::windows::process::CommandExt,
     process::{Child, Command, Stdio},
@@ -165,30 +165,63 @@ fn transfer(
     session.pipe(command.args(["--url", url]), maximum, output)
 }
 
-fn check(root: &Path, product: Product, session: &Download) -> Result<bool> {
-    check_from(root, product, PUBLISHER, |url, limit, out| {
-        transfer(session, url, limit, out, None)
+fn while_desktop_updates_allowed<T>(
+    root: &Path,
+    session: &Download,
+    operation: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    thread::scope(|scope| {
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || loop {
+            match finished.recv_timeout(Duration::from_millis(100)) {
+                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    if !update_policy::automatic(root, Product::Desktop).unwrap_or(false) {
+                        session.stop(); // stop even a currently stalled payload subprocess
+                        break;
+                    }
+                }
+            }
+        });
+        let result = operation();
+        drop(done);
+        result
     })
 }
 
-fn check_from(
+fn check(
     root: &Path,
     product: Product,
-    publisher: &str,
-    mut fetch: impl FnMut(&str, u64, &mut dyn Write) -> Result<()>,
-) -> Result<bool> {
-    let mut json = Vec::new();
-    fetch(
-        &format!("{publisher}/{}-channel/manifest.json", product.id()),
-        65536,
-        &mut json,
-    )?;
-    let manifest: Manifest = serde_json::from_slice(&json)?;
-    stage(root, product, &manifest, |asset, out| {
-        let tag = format!("{}-v{}", product.id(), manifest.release.version);
-        let name = asset.path.replace('/', "-");
-        fetch(&format!("{publisher}/{tag}/{name}"), asset.size, out)
-    })
+    session: &Download,
+    manual: bool,
+) -> Result<update_policy::Check> {
+    let automatic = update_policy::automatic(root, product)?;
+    if !manual && !automatic {
+        return Ok(update_policy::Check {
+            available: None,
+            staged: false,
+        });
+    }
+    // Companion retains its previous manual-check behavior; only Desktop changes.
+    let companion_manual = manual && product == Product::Companion;
+    let allowed_at_start = companion_manual || automatic;
+    let operation = || {
+        update_policy::query(
+            root,
+            product,
+            PUBLISHER,
+            || {
+                Ok(allowed_at_start
+                    && (companion_manual || update_policy::automatic(root, product)?))
+            },
+            |url, limit, out| transfer(session, url, limit, out, None),
+        )
+    };
+    if product == Product::Desktop && automatic {
+        while_desktop_updates_allowed(root, session, operation)
+    } else {
+        operation()
+    }
 }
 
 fn host(root: &Path, product: Product, release: &Release, args: &[OsString]) -> Command {
@@ -254,12 +287,18 @@ fn run(root: &Path, product: Product, args: &[OsString]) -> Result<i32> {
                 "{}",
                 serde_json::json!({"active":current, "previous":settings.previous,
                 "pending":offered(root, product, &settings, &current)?, "failed":settings.failed,
-                "automatic":!root.join("updates-disabled").try_exists()?})
+                "automatic":update_policy::automatic(root, product)?})
             );
             return Ok(0);
         }
         "--check-updates" => {
-            println!("staged={}", check(root, product, &Download::default())?);
+            let checked = check(root, product, &Download::default(), true)?;
+            println!("staged={}", checked.staged);
+            if product == Product::Desktop {
+                if let Some(version) = checked.available {
+                    println!("available={version}");
+                }
+            }
             return Ok(0);
         }
         "--can-maintain" => {
@@ -272,18 +311,12 @@ fn run(root: &Path, product: Product, args: &[OsString]) -> Result<i32> {
             return Ok(0);
         }
         "--automatic-updates" => {
-            let path = root.join("updates-disabled");
-            match args.get(1).map(OsString::as_os_str).and_then(OsStr::to_str) {
-                Some("on") => {
-                    if path.try_exists()? {
-                        fs::remove_file(path)?;
-                    }
-                }
-                Some("off") => {
-                    File::create(path)?.sync_all()?;
-                }
+            let enabled = match args.get(1).and_then(|arg| arg.to_str()) {
+                Some("on") => true,
+                Some("off") => false,
                 _ => bail!("use --automatic-updates on or off"),
-            }
+            };
+            update_policy::set_automatic(root, product, enabled)?;
             return Ok(0);
         }
         "--rollback" => {
@@ -344,21 +377,20 @@ fn run(root: &Path, product: Product, args: &[OsString]) -> Result<i32> {
         None => host(root, product, &current, args).spawn()?,
     };
     let downloads = Arc::new(Download::default());
-    let updater = if (args.is_empty() || first == "--hidden")
-        && !root.join("updates-disabled").try_exists()?
-    {
-        let root = root.to_owned();
-        let session = Arc::clone(&downloads);
-        Some(thread::spawn(move || {
-            if let Err(error) = check(&root, product, &session) {
-                if !session.stopped.load(Ordering::Acquire) {
-                    let _ = fs::write(root.join("last-update-error.txt"), error.to_string());
+    let updater =
+        if (args.is_empty() || first == "--hidden") && update_policy::automatic(root, product)? {
+            let root = root.to_owned();
+            let session = Arc::clone(&downloads);
+            Some(thread::spawn(move || {
+                if let Err(error) = check(&root, product, &session, false) {
+                    if !session.stopped.load(Ordering::Acquire) {
+                        let _ = fs::write(root.join("last-update-error.txt"), error.to_string());
+                    }
                 }
-            }
-        }))
-    } else {
-        None
-    };
+            }))
+        } else {
+            None
+        };
     let status = child.wait();
     downloads.stop();
     if let Some(task) = updater {
@@ -445,10 +477,11 @@ fn fetch_local_release() -> Result<()> {
         _ => bail!("unknown test product"),
     };
     let session = Download::default();
-    let result = check_from(
+    let result = update_policy::query(
         &root,
         product,
         &format!("https://127.0.0.1:{port}"),
+        || Ok(true), // explicit isolated fixture, not production consent
         |url, size, out| transfer(&session, url, size, out, Some(&cert)),
     );
     if env::var_os("PRISMGLASS_TEST_CORRUPT").is_some() {
@@ -457,7 +490,7 @@ fn fetch_local_release() -> Result<()> {
             "corrupt release was accepted"
         );
     } else {
-        ensure!(result?, "expected a new release");
+        ensure!(result?.staged, "expected a new release");
     }
     Ok(())
 }
@@ -489,4 +522,43 @@ pub fn launch(product: Product) -> i32 {
             1
         }
     }
+}
+
+#[cfg(test)]
+mod fixture_lifecycle;
+
+#[cfg(test)]
+#[test]
+fn revoking_desktop_updates_stops_an_inflight_synthetic_payload() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().to_owned();
+    update_policy::set_automatic(&root, Product::Desktop, true)?;
+    let session = Arc::new(Download::default());
+    let worker = Arc::clone(&session);
+    let dir = root.clone();
+    let process = thread::spawn(move || {
+        while_desktop_updates_allowed(&dir, &worker, || {
+            let system = PathBuf::from(env::var_os("SystemRoot").unwrap());
+            let mut command =
+                Command::new(system.join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+            command.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 15",
+            ]);
+            worker.pipe(&mut command, 128, &mut io::sink())
+        })
+    });
+    let start = Instant::now();
+    while session.child.lock().unwrap().is_none() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(session.child.lock().unwrap().is_some());
+    let before = Instant::now();
+    update_policy::set_automatic(&root, Product::Desktop, false)?;
+    assert!(process.join().unwrap().is_err());
+    assert!(before.elapsed() < Duration::from_secs(5));
+    assert!(!root.join("offered.json").exists());
+    Ok(())
 }

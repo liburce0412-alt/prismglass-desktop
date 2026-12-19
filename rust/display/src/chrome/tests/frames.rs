@@ -298,16 +298,28 @@ pub(super) unsafe fn check_outline(hwnd: HWND, rounded: bool) -> Result<()> {
                     assert_eq!(PtInRegion(region, px, py).as_bool(), x >= inset);
                 }
             }
-            // Allow one pixel for the binary rasterizer at the arc boundary.
-            let distance = ((radius - inset) as f64).hypot((radius - y) as f64);
-            assert!(
-                (distance - radius as f64).abs() <= 1.1,
-                "{radius} px arc at ({inset},{y})"
-            );
+            // Independently classify the first visible center and its
+            // neighbor against the continuous fourth-power reference.
+            let inside = |x: i32| {
+                let dx = (f64::from(radius - x) - 0.5).max(0.);
+                let dy = (f64::from(radius - y) - 0.5).max(0.);
+                dx.powi(4) + dy.powi(4) <= f64::from(radius).powi(4)
+            };
+            assert!(inside(inset) && (inset == 0 || !inside(inset - 1)));
         }
         let grip = layout.px(8);
         assert!(PtInRegion(region, grip, grip).as_bool());
         assert!(!PtInRegion(region, 0, 0).as_bool());
+        for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+            let point = coord(POINT {
+                x: r.left + x,
+                y: r.top + y,
+            });
+            assert_eq!(
+                SendMessageW(hwnd, WM_NCHITTEST, None, Some(point)).0,
+                HTNOWHERE as isize
+            );
+        }
     }
     DeleteObject(region.into()).ok()
 }

@@ -1,0 +1,168 @@
+{
+  "candidate": "e975cd91493ee2b8052a77516aee3c7a1e12058d",
+  "reference": "a299711d7e63a6f1386369b953f775635053fead",
+  "browser": "Chromium 143.0.7499.0 Linux headless; reduced motion; generated catalog; all page requests intercepted on fixture origin",
+  "commands": [
+    "python -B rust/desktop/tests/test_companion_catalog.py [path to Chromium]",
+    "cargo test --locked -p prismglass-desktop --bin prismglass-desktop -- catalog_selection::",
+    "cargo test --locked -p prismglass-desktop --bin prismglass-desktop -- catalog_store::",
+    "python -B rust/desktop/tests/test_workspace_matrix.py [path to Chromium]"
+  ],
+  "runs": [
+    {
+      "source": "a299711d7e63a6f1386369b953f775635053fead",
+      "viewport": [
+        560,
+        420
+      ],
+      "dpr": 1.5,
+      "textScale": 130,
+      "checks": [
+        "bundled-reference desktop entrance",
+        "available companion delegates once",
+        "launch error stays on companion page",
+        "welcome delegates once when available",
+        "grid and label edits sent to settings, not catalog",
+        "catalog uses saved grid and labels",
+        "duplicate names disambiguated by distinct source paths",
+        "category filter selects only file",
+        "cancel add leaves snapshot and sends no request",
+        "request:pickFolder",
+        "no host import result means catalog unchanged",
+        "request:pick",
+        "new snapshot preserves category and inserts exact imported ID",
+        "request:refresh",
+        "refresh failure preserves previous visible items",
+        "request:refresh",
+        "reference stale repair borrows newer revision",
+        "reopened dialog delegates edit at refreshed revision",
+        "return shows acknowledged display values",
+        "no shell activation or accelerator requests",
+        "no page errors or external requests"
+      ]
+    },
+    {
+      "source": "e975cd91493ee2b8052a77516aee3c7a1e12058d",
+      "viewport": [
+        560,
+        420
+      ],
+      "dpr": 1.5,
+      "textScale": 130,
+      "checks": [
+        "missing companion cannot post an open",
+        "welcome missing companion also blocks open",
+        "available companion delegates once",
+        "launch error stays on companion page",
+        "back/forward has no launch side effect",
+        "welcome delegates once when available",
+        "grid and label edits sent to settings, not catalog",
+        "catalog uses saved grid and labels",
+        "duplicate names disambiguated by distinct source paths",
+        "category filter selects only file",
+        "cancel add leaves snapshot and sends no request",
+        "request:pickFolder",
+        "no host import result means catalog unchanged",
+        "request:pick",
+        "new snapshot preserves category and inserts exact imported ID",
+        "request:refresh",
+        "refresh failure preserves previous visible items",
+        "request:refresh",
+        "stale repair keeps revision that user saw",
+        "reopened dialog delegates edit at refreshed revision",
+        "return shows acknowledged display values",
+        "no shell activation or accelerator requests",
+        "no page errors or external requests"
+      ]
+    },
+    {
+      "source": "a299711d7e63a6f1386369b953f775635053fead",
+      "viewport": [
+        1000,
+        720
+      ],
+      "dpr": 1,
+      "textScale": 100,
+      "checks": [
+        "bundled-reference desktop entrance",
+        "available companion delegates once",
+        "launch error stays on companion page",
+        "welcome delegates once when available",
+        "grid and label edits sent to settings, not catalog",
+        "catalog uses saved grid and labels",
+        "duplicate names disambiguated by distinct source paths",
+        "category filter selects only file",
+        "cancel add leaves snapshot and sends no request",
+        "request:pickFolder",
+        "no host import result means catalog unchanged",
+        "request:pick",
+        "new snapshot preserves category and inserts exact imported ID",
+        "request:refresh",
+        "refresh failure preserves previous visible items",
+        "request:refresh",
+        "reference stale repair borrows newer revision",
+        "reopened dialog delegates edit at refreshed revision",
+        "return shows acknowledged display values",
+        "no shell activation or accelerator requests",
+        "no page errors or external requests"
+      ]
+    },
+    {
+      "source": "e975cd91493ee2b8052a77516aee3c7a1e12058d",
+      "viewport": [
+        1000,
+        720
+      ],
+      "dpr": 1,
+      "textScale": 100,
+      "checks": [
+        "missing companion cannot post an open",
+        "welcome missing companion also blocks open",
+        "available companion delegates once",
+        "launch error stays on companion page",
+        "back/forward has no launch side effect",
+        "welcome delegates once when available",
+        "grid and label edits sent to settings, not catalog",
+        "catalog uses saved grid and labels",
+        "duplicate names disambiguated by distinct source paths",
+        "category filter selects only file",
+        "cancel add leaves snapshot and sends no request",
+        "request:pickFolder",
+        "no host import result means catalog unchanged",
+        "request:pick",
+        "new snapshot preserves category and inserts exact imported ID",
+        "request:refresh",
+        "refresh failure preserves previous visible items",
+        "request:refresh",
+        "stale repair keeps revision that user saw",
+        "reopened dialog delegates edit at refreshed revision",
+        "return shows acknowledged display values",
+        "no shell activation or accelerator requests",
+        "no page errors or external requests"
+      ]
+    }
+  ],
+  "portableChecks": [
+    "folder display name keeps dot; file drops last extension; vanished selection rejected",
+    "occupied target rejected; same ID and unused targets allowed"
+  ],
+  "negativeControls": "On an isolated copy, truncating folder names and disabling duplicate repair rejection failed both matching model tests. Production version 2/2 passed.",
+  "limits": "Generated browser host replies, two viewport sizes and portable/child-process storage tests are not Windows UI or machine acceptance. Validate real picker, installed source enumeration, native WebView2, DPI/IME and app launching on authorized Windows. The Windows-only injected source/repair and two-Library-owner tests count only when the selected native CI case passes. Does not test or require connecting an iPad; optional desktop companion only.",
+  "catalogWriteProtection": {
+    "reference": "2.0.1 AppLibrary.Commit compares the observed contents under a writer mutex. The previous Rust save verified parseability but not whether another writer had saved.",
+    "current": "Read and write limit 4 MiB. Check observed bytes while holding the advisory per-directory OS lock; atomic replace, reload on refresh/next open before retry. A noncooperating program changing the file inside the check/replace interval is outside this guarantee. The empty lock sidecar is retained to preserve lock identity; handles are released by the OS.",
+    "actualLinuxChecks": [
+      "two owners starting without a file; stale create, external replacement/deletion all rejected; reload preserves unknown top-level fields",
+      "two competing writers: exactly one initial update wins, losing writer reloads and retries without losing the first",
+      "independent child of the test executable cannot save while another handle holds the lock, then succeeds after release",
+      "invalid schema, malformed input, oversized input and oversized output do not destroy the last file"
+    ],
+    "browserRegression": "On the old Rust and 2.0.1 app-center.js, an open repair dialog captured a row at v44 but posted v45 after the host sent a refresh. Unpatched candidate failed this assertion, patched candidate posts v44; rejected request has no side effects. Reopened dialog sends v45. Browser uses generated host data; no actual process was launched or repaired.",
+    "adjacentBrowserMatrix": {
+      "candidateViewports": 6,
+      "settingsPageVisits": 90,
+      "appInteractions": 126,
+      "pageErrors": 0
+    }
+  }
+}

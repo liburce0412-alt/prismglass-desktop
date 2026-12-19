@@ -104,13 +104,21 @@ fn widget_action(state: &payload::Values, action: &str, data: &Value) -> Result<
             text: data["value"].as_str().ok_or("无效的随手记")?.into(),
         },
         "task-add" => SidebarAction::AddTask(text.into()),
-        "task-toggle" => {
+        "task-toggle" | "task-remove" => {
             let i = index()?;
-            let (title, done) = state.tasks.get(i).ok_or("待办已更新")?;
-            SidebarAction::ToggleTask {
-                index: i,
-                title: title.clone(),
-                done: *done,
+            let conflict = "待办已更新，请刷新后重试";
+            let (title, done) = state.tasks.get(i).ok_or(conflict)?;
+            if data["revision"].as_u64() != Some(u64::from(state.task_revision))
+                || data["previousText"].as_str() != Some(title.as_str())
+                || data["previousDone"].as_bool() != Some(*done)
+            {
+                return Err(conflict.into());
+            }
+            let expected = state.tasks.clone();
+            if action == "task-remove" {
+                SidebarAction::RemoveTask { index: i, expected }
+            } else {
+                SidebarAction::ToggleTask { index: i, expected }
             }
         }
         "countdown-save" => SidebarAction::SaveDate {
@@ -121,6 +129,22 @@ fn widget_action(state: &payload::Values, action: &str, data: &Value) -> Result<
             title: text.into(),
             url: data["url"].as_str().ok_or("缺少网址")?.into(),
         },
+        "link-edit" => {
+            let i = index()?;
+            let previous_title = data["previousName"].as_str().ok_or("缺少原名称")?;
+            let previous_url = data["previousUrl"].as_str().ok_or("缺少原网址")?;
+            let (current_title, current_url) = state.links.get(i).ok_or("收藏链接已更新，当前草稿已保留")?;
+            if previous_title != current_title || previous_url != current_url {
+                return Err("收藏链接已更新，当前草稿已保留".into());
+            }
+            SidebarAction::EditLink {
+                index: i,
+                previous_title: previous_title.into(),
+                previous_url: previous_url.into(),
+                title: data["title"].as_str().ok_or("缺少新名称")?.into(),
+                url: data["url"].as_str().ok_or("缺少新网址")?.into(),
+            }
+        }
         "link-open" | "link-remove" => {
             let i = index()?;
             let (title, url) = state.links.get(i).ok_or("收藏已更新")?.clone();
@@ -192,6 +216,7 @@ impl Host<'_> {
             }
             if line.starts_with("error:") {
                 eprintln!("Sidebar · {line} · using native controls");
+                rail.calendar_unavailable();
                 rail.web_root = None;
                 rail.page_height = None;
                 // Close the browser controller before dropping the owned popup.
@@ -275,7 +300,13 @@ impl Host<'_> {
             };
             if let Err(error) = outcome {
                 let kind = if side == 1 { "error" } else { "action-error" };
-                let _=view.send(json!({"type":kind,"action":line.strip_prefix("action:").unwrap_or(""),"message":error.to_string()}));
+                let action = if side == 1 {
+                    serde_json::from_str::<Value>(&line).ok()
+                        .and_then(|value| value["action"].as_str().map(str::to_owned)).unwrap_or_default()
+                } else {
+                    line.strip_prefix("action:").unwrap_or("").into()
+                };
+                let _ = view.send(json!({"type":kind,"action":action,"message":error.to_string()}));
             }
         }
         Ok(())
@@ -303,8 +334,8 @@ impl Host<'_> {
                 );
             }
             "quota-refresh" => return self.command(index, 514),
-            "note-save" | "task-add" | "task-toggle" | "countdown-save" | "link-add"
-            | "link-open" | "link-remove" | "link-restore" => {
+            "note-save" | "task-add" | "task-toggle" | "task-remove" | "countdown-save" | "link-add"
+            | "link-edit" | "link-open" | "link-remove" | "link-restore" => {
                 let operation = widget_action(&page.values, action, msg)?;
                 self.tools
                     .widgets_handle(self.owner.0, &self.data_root)?
@@ -315,11 +346,11 @@ impl Host<'_> {
                 }
                 let scope = match action {
                     "note-save" => "notes",
-                    "task-add" | "task-toggle" => "tasks",
+                    "task-add" | "task-toggle" | "task-remove" => "tasks",
                     "countdown-save" => "countdown",
                     _ => "links",
                 };
-                page.view.send(json!({"type":"saved","scope":scope,"text":if action=="note-save"{value}else{""},"message":"已保存"}))?;
+                page.view.send(json!({"type":"saved","scope":scope,"action":action,"text":if action=="note-save"{value}else{""},"message":"已保存"}))?;
                 self.side_data.personal_due = None;
                 self.side_data
                     .poll_personal(&self.data_root, Instant::now());
@@ -456,6 +487,44 @@ impl Host<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn task_row_actions_require_generation_and_the_rendered_row() {
+        let mut state = payload::Values::default();
+        state.task_revision = 8;
+        state.tasks = vec![("同名".into(), true), ("同名".into(), false)];
+        assert!(widget_action(&state, "task-remove", &json!({"value":"1"})).is_err());
+        let mut message = json!({"value":"1","revision":7,"previousText":"同名","previousDone":false});
+        assert!(widget_action(&state, "task-remove", &message).is_err());
+        message["revision"] = 8.into();
+        message["value"] = "0".into();
+        assert!(widget_action(&state, "task-toggle", &message).is_err());
+        message["value"] = "1".into();
+        assert!(matches!(
+            widget_action(&state, "task-remove", &message).unwrap(),
+            SidebarAction::RemoveTask { index: 1, expected } if expected == state.tasks
+        ));
+        assert!(matches!(
+            widget_action(&state, "task-toggle", &message).unwrap(),
+            SidebarAction::ToggleTask { index: 1, expected } if expected == state.tasks
+        ));
+    }
+
+    #[test]
+    fn bookmark_edit_checks_the_rendered_identity_before_creating_a_native_action() {
+        let mut state = payload::Values::default();
+        state.links = vec![("同名".into(), "https://example.invalid/new".into())];
+        let mut message = json!({"value":"0","previousName":"同名","previousUrl":"https://example.invalid/old",
+            "title":"已编辑","url":"https://example.invalid/edited"});
+        assert!(widget_action(&state, "link-edit", &message).is_err());
+        message["previousUrl"] = "https://example.invalid/new".into();
+        assert!(matches!(
+            widget_action(&state, "link-edit", &message).unwrap(),
+            SidebarAction::EditLink { index: 0, previous_title, previous_url, title, url }
+                if previous_title == "同名" && previous_url == "https://example.invalid/new"
+                    && title == "已编辑" && url == "https://example.invalid/edited"
+        ));
+    }
+
     #[test]
     fn shelf_switches_validate_the_name_and_leave_one_entry_reachable() {
         let mut data = json!({"opaque":{"keep":true}});

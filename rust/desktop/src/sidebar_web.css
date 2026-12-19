@@ -416,6 +416,7 @@ body[data-theme] #shelf #panel .countdown-hero strong {font-variant-numeric:tabu
 body[data-theme] #shelf #panel #countdown-form label {font-size:12px;}
 body[data-theme] #shelf #panel #note-text {background:var(--pg-card);}
 body[data-theme] #shelf #panel #task-input {min-width:0;}
+body[data-theme] #shelf #panel .task-row {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;}
 body[data-theme] #shelf #panel .task span {min-width:0;overflow-wrap:anywhere;}
 body[data-theme] #shelf #panel :is(#tasks-list,#links-list) {min-height:0;flex:1;}
 body[data-theme] #shelf #panel :is(#tasks-list,#links-list):empty {display:none;}

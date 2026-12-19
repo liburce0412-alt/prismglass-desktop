@@ -7,6 +7,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
+. (Join-Path $PSScriptRoot 'Assert-DesktopHarness.ps1')
 $target=[IO.Path]::GetFullPath($TargetDirectory)
 $out=[IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)).FullName
 Add-Type -TypeDefinition @'
@@ -81,8 +82,7 @@ try{
     foreach($h in $harnesses){
         $name=$h.target.name
         $exe=Get-Item -LiteralPath $h.executable
-        if($exe.Directory.FullName -ne (Join-Path $target 'debug/deps') -or $exe.Extension -ne '.exe' -or $exe.LinkType -or
-           $name -notmatch '^(prismglass[-_][a-z_-]+|legacy_dock|(?:shelf|widgets|weather)-probe)$') {throw 'Unexpected test harness'}
+        Assert-DesktopHarness $h $exe $repo $target
         $file=Join-Path $out "$name.txt"
         $code=[DesktopSuite]::Test($exe.FullName,(Split-Path $h.manifest_path),$file)
         $result=Get-Content -LiteralPath $file -Raw

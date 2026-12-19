@@ -8,6 +8,17 @@ use dock::{Edge, Layout, Rect};
 fn native_lua_and_rust_match_bottom_dock() {
     let path = std::env::var_os("PRISMGLASS_DOCK_REFERENCE").expect("native Lua reference path");
     let captured = std::fs::read_to_string(path).expect("legacy Lua capture");
+    assert_dock_capture(&captured);
+}
+
+#[test]
+fn released_lua_source_matches_rust_under_synthetic_meter_inputs() {
+    // Generated independently by executing release 2.0.1 Dock.lua, never from Rust.
+    // This exercises the math only. The native Rainmeter capture remains separate.
+    assert_dock_capture(include_str!("release-2.0.1-dock-source.tsv"));
+}
+
+fn assert_dock_capture(captured: &str) {
     let mut rows = captured.lines();
     let mut count = 0;
     for input in include_str!("dock-cases.tsv").lines() {
@@ -51,7 +62,9 @@ fn native_lua_and_rust_match_bottom_dock() {
                 slot.hit.left,
                 slot.hit.right,
             ];
-            for (column, (old, new)) in fields_out.zip(expected).enumerate() {
+            let metrics: Vec<_> = fields_out.collect();
+            assert_eq!(metrics.len(), expected.len(), "{} slot {}: incomplete or extra metrics", fields[0], i + 1);
+            for (column, (old, new)) in metrics.into_iter().zip(expected).enumerate() {
                 let old = old.parse::<f64>().unwrap();
                 assert!(
                     (old - new).abs() < 0.000_1,
@@ -69,4 +82,14 @@ fn native_lua_and_rust_match_bottom_dock() {
     assert_eq!(rows.next(), Some("DONE"));
     assert!(rows.next().is_none());
     println!("Matched {count} bottom Dock slots including frame, rendered icon, and hit bounds.");
+}
+
+
+#[test]
+#[should_panic(expected = "incomplete or extra metrics")]
+fn missing_measurements_cannot_pass_an_acceptance_row() {
+    let captured = include_str!("release-2.0.1-dock-source.tsv");
+    let first = captured.lines().next().unwrap();
+    let truncated = first.rsplit_once('\t').unwrap().0;
+    assert_dock_capture(&captured.replacen(first, truncated, 1));
 }

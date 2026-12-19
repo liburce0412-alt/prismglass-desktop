@@ -24,7 +24,7 @@ window.PrismCapsule=(()=>{
 window.PrismGlassRenderer = function(canvas,post,subscribe){
 const opticalPost=message=>window.chrome?.webview?.postMessage(message);
 const gl=canvas.getContext('webgl',{alpha:true,premultipliedAlpha:true,antialias:false,powerPreference:'default',preserveDrawingBuffer:true});
-let width=2560,height=1440,sceneWidth=2560,sceneHeight=1440,originX=0,originY=0,cards=[],theme='Sky',paused=false,material=1,glassStyle='',loaded=false,raf=0,last=0,frames=0;
+let width=2560,height=1440,sceneWidth=2560,sceneHeight=1440,originX=0,originY=0,materialScale=1,cards=[],theme='Sky',paused=false,material=1,glassStyle='',loaded=false,raf=0,last=0,frames=0;
 let contextLost=false,recoveryTimer=0,wallpaperVersion=0,wallpaperFile='wallpaper.png',wallpaperRequest=0,wallpaperLoadedVersion=null,wallpaperLoadedFile=null,wallpaperLoading=false,sceneDirty=false;
 let liveRequested=false;
 let glassOverrides={},glassPresets=[];const materialCache=new Map();
@@ -86,11 +86,11 @@ const timings={upload:[],compose:[],submit:[]};
 function recordTiming(stage,started){const samples=timings[stage];if(samples.length===240)samples.shift();samples.push(performance.now()-started);}
 function timingSnapshot(){return Object.fromEntries(Object.entries(timings).map(([stage,samples])=>{const sorted=[...samples].sort((a,b)=>a-b),at=p=>sorted.length?sorted[Math.min(sorted.length-1,Math.ceil(sorted.length*p)-1)]:0;return[stage,{samples:sorted.length,p50Ms:at(.5),p95Ms:at(.95),p99Ms:at(.99)}];}));}
 const vertex='attribute vec2 a;varying vec2 uv;void main(){uv=a*.5+.5;gl_Position=vec4(a,0.,1.);}';
-const sceneFrag=`precision highp float;varying vec2 uv;uniform sampler2D wallpaper;uniform sampler2D liveWindow;uniform float liveLayer;uniform vec4 liveRect;uniform float astro;uniform vec2 size;uniform vec2 sceneSize;uniform vec2 origin;
+const sceneFrag=`precision highp float;varying vec2 uv;uniform sampler2D wallpaper;uniform sampler2D liveWindow;uniform float liveLayer;uniform vec4 liveRect;uniform float astro;uniform float materialScale;uniform vec2 size;uniform vec2 sceneSize;uniform vec2 origin;
 float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 void main(){if(liveLayer>.5){vec2 q=(vec2(uv.x,1.-uv.y)*size-liveRect.xy)/liveRect.zw;if(q.x<0.||q.y<0.||q.x>1.||q.y>1.)discard;vec4 c=texture2D(liveWindow,q);gl_FragColor=c.bgra;return;}vec2 p=(origin+vec2(uv.x,1.-uv.y)*size)/sceneSize;vec3 c=texture2D(wallpaper,p).rgb;
  if(astro>.5){float light=exp(-length((p-vec2(.65,.84))*vec2(1.,2.))*3.);float gray=dot(c,vec3(.2126,.7152,.0722));c=mix(vec3(gray),c,.74);c=mix(c,vec3(.095,.105,.13),.22)+vec3(.025,.035,.06)*light;
- vec2 q=p*sceneSize/60.;vec2 cell=floor(q);float seed=hash(cell);vec2 star=vec2(hash(cell+2.),hash(cell+7.))*.8+.1;
+ vec2 q=p*sceneSize/(60.*materialScale);vec2 cell=floor(q);float seed=hash(cell);vec2 star=vec2(hash(cell+2.),hash(cell+7.))*.8+.1;
  vec2 st=(fract(q)-star)*60.;float core=exp(-dot(st,st)/mix(.45,1.5,step(.96,seed)));float glow=exp(-dot(st,st)/12.)*.09;
  float rays=(exp(-abs(st.x)*3.-abs(st.y)*.65)+exp(-abs(st.y)*3.-abs(st.x)*.65))*.14*step(.985,seed);
  vec3 starColor=mix(vec3(.68,.84,1.),vec3(1.,.96,.82),step(.92,seed));c+=(core+glow+rays)*step(.78,seed)*starColor*mix(.65,1.15,step(.96,seed));}
@@ -98,6 +98,9 @@ void main(){if(liveLayer>.5){vec2 q=(vec2(uv.x,1.-uv.y)*size-liveRect.xy)/liveRe
 const glassFrag=`precision highp float;varying vec2 uv;uniform sampler2D scene;uniform sampler2D wallpaper;uniform vec2 size;uniform vec2 sceneSize;uniform vec2 origin;uniform vec2 center;uniform vec2 halfSize;uniform float radius;uniform vec2 lean;uniform float astro;uniform float optical;uniform float hover;uniform float press;uniform float fixedShape;uniform float rimStrength;uniform float opaqueSurface;uniform float material;uniform float surfaceOpacity;uniform float liquidAmplitude;uniform float liquidDirection;uniform float motionTime;uniform float auroraColor;uniform float effectSeed;uniform vec4 meteorHead[5];uniform vec2 meteorDir[5];
 uniform vec2 pointer;uniform float styleEnabled;uniform vec4 styleShape;uniform vec4 styleBody;uniform vec4 styleTint;uniform vec4 styleLight;uniform vec4 styleTone;uniform vec4 styleVeil;uniform vec2 styleExtra;
 uniform float capsuleContour;
+// Canvas and wallpaper are physical pixels. A Rust workbench can opt into
+// optical geometry in DIPs; existing desktop overlays retain physical units.
+uniform float materialScale;
 // Zero in the shared desktop and preview. The Rust workspace supplies pixels per DIP.
 uniform float adaptiveInk;
 ${window.PrismGlassMaterials?.textSurfaceShader || 'vec3 pgTextSurface(vec3 c,vec2 at,vec2 extent,float d,float spread,float weight,float night){return c;}'}
@@ -112,7 +115,7 @@ vec3 selectedMaterial(vec2 d,vec2 grad,float depth){
  float t=clamp(depth/bevel,0.,1.),arc=sqrt(max(1.-(1.-t)*(1.-t),0.));
  float edge=1.-smoothstep(0.,bevel,depth);
  vec3 normal=normalize(vec3(-grad*.74*(1.-t)/max(arc,.17),1.));
- vec2 axis=vec2(1.,-1.)/size;
+ vec2 axis=vec2(1.,-1.)*materialScale/size;
  // Shared with the style lab: leave the body registered; only the bevel follows the pointer.
  vec2 drift=lean*edge*edge*hover*1.4;
  float crest=0.;
@@ -155,15 +158,15 @@ vec3 selectedMaterial(vec2 d,vec2 grad,float depth){
  float fineRim=exp(-pow((depth-.65)/.65,2.));c+=max(vec3(0.),vec3(1.)-c)*fineRim*styleLight.y*(.15+.85*key);
  c-=edge*edge*(1.-key)*styleLight.z*.11;
  c*=1.-press*edge*.025;
- if(styleBody.w>.001)c+=(fract(sin(dot(floor(d+center),vec2(127.1,311.7)))*43758.5453)-.5)*styleBody.w*(1.-edge*.8);
+ if(styleBody.w>.001)c+=(fract(sin(dot(floor((d+center)*materialScale),vec2(127.1,311.7)))*43758.5453)-.5)*styleBody.w*(1.-edge*.8);
  return clamp(c,0.,1.);
 }
-void main(){vec2 p=vec2(uv.x,1.-uv.y)*size;vec3 original=optical>.5?texture2D(scene,uv).rgb:texture2D(wallpaper,(origin+vec2(uv.x,1.-uv.y)*size)/sceneSize).rgb;
+void main(){vec2 p=vec2(uv.x,1.-uv.y)*size/materialScale;vec3 original=optical>.5?texture2D(scene,uv).rgb:texture2D(wallpaper,(origin+vec2(uv.x,1.-uv.y)*size)/sceneSize).rgb;
  float motionScale=min(1.,halfSize.y/70.)*(1.-fixedShape);vec2 d=p-center-lean*vec2(5.,4.)*hover*motionScale;
  d/=vec2(1.-(hover*.045+press*.025)*(1.-fixedShape),1.+(hover*.035-press*.065)*(1.-fixedShape));
  d.x+=sin(d.y/max(halfSize.y,1.)*1.5)*lean.x*15.*motionScale;d.y+=sin(d.x/max(halfSize.x,1.)*1.4)*lean.y*11.*motionScale;
  if(liquidAmplitude>.001)d.y=(d.y-liquidAmplitude)/(1.+liquidAmplitude/max(halfSize.y,1.)*liquidProfile(d.x/max(halfSize.x,1.)));
- vec2 glassSize=max(vec2(.01),halfSize-vec2(2.)+vec2((hover*1.5-press*2.5)*(1.-fixedShape)));float dist=sd(d,glassSize,radius);if(dist>8.)discard;vec3 result=vec3(0.);float coverage=1.-smoothstep(-.8,.8,dist);
+ vec2 glassSize=max(vec2(.01),halfSize-vec2(2.)+vec2((hover*1.5-press*2.5)*(1.-fixedShape)));float dist=sd(d,glassSize,radius);if(dist>8.)discard;vec3 result=vec3(0.);float coverage=1.-smoothstep(-.8,.8,dist*materialScale);
  if(dist<1.){float e=.7;vec2 grad=normalize(vec2(sd(d+vec2(e,0.),glassSize,radius)-sd(d-vec2(e,0.),glassSize,radius),sd(d+vec2(0.,e),glassSize,radius)-sd(d-vec2(0.,e),glassSize,radius))+.0001);
  // Circular thickness/bevel and Snell/Fresnel model adapted from Oliver Nemo's
  // MIT webgl-apple-liquid-glass; see THIRD-PARTY-NOTICES and preserved license.
@@ -184,7 +187,7 @@ void main(){vec2 p=vec2(uv.x,1.-uv.y)*size;vec3 original=optical>.5?texture2D(sc
  vec2 bendR=rayR.xy/max(-rayR.z,.3)*opticalPath+drift;
  vec2 bendG=rayG.xy/max(-rayG.z,.3)*opticalPath+drift;
  vec2 bendB=rayB.xy/max(-rayB.z,.3)*opticalPath+drift;
- vec2 axis=vec2(1.,-1.)/size;float opticalStrength=mix(.78,1.,rimStrength);
+ vec2 axis=vec2(1.,-1.)*materialScale/size;float opticalStrength=mix(.78,1.,rimStrength);
  vec2 at=uv+bendG*axis*opticalStrength;
  c=vec3(texture2D(scene,uv+bendR*axis*opticalStrength).r,texture2D(scene,at).g,texture2D(scene,uv+bendB*axis*opticalStrength).b);
  // The body diffuses background detail; the bevel keeps a sharper refracted image.
@@ -195,7 +198,7 @@ void main(){vec2 p=vec2(uv.x,1.-uv.y)*size;vec3 original=optical>.5?texture2D(sc
  float luminance=dot(c,vec3(.2126,.7152,.0722));c=mix(vec3(luminance),c,mix(1.16,.86,astro));
  bright=smoothstep(.35,.88,luminance);float dark=1.-smoothstep(.04,.3,luminance);
  // Neutral backgrounds pick up a little surrounding color instead of a flat gray veil.
- vec3 ambient=texture2D(wallpaper,(origin+center)/sceneSize).rgb;float chroma=max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b));
+ vec3 ambient=texture2D(wallpaper,(origin+center*materialScale)/sceneSize).rgb;float chroma=max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b));
  c=mix(c,ambient*luminance/max(dot(ambient,vec3(.2126,.7152,.0722)),.12),(1.-smoothstep(.05,.22,chroma))*.08);
  // Clear glass deliberately favors transmitted light over a uniform text-contrast veil.
  c*=mix(1.,mix(.86,.94,astro),bright);
@@ -243,7 +246,7 @@ void main(){vec2 p=vec2(uv.x,1.-uv.y)*size;vec3 original=optical>.5?texture2D(sc
  result=mix(original,c,strength);
  if(adaptiveInk>0.){
   float spread=styleEnabled>.5?styleBody.y:.5;
-  result=pgTextSurface(result,uv,size/adaptiveInk,depth/adaptiveInk,spread,strength,astro);
+  result=pgTextSurface(result,uv,size/adaptiveInk,depth*materialScale/adaptiveInk,spread,strength,astro);
  }}
  if(opaqueSurface>.5){result=mix(original,result,coverage);coverage=1.;}
  gl_FragColor=vec4(result*coverage,coverage)*surfaceOpacity;}`;
@@ -271,7 +274,7 @@ function composeScene(){
  if(sceneAllocatedWidth!==width||sceneAllocatedHeight!==height){gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,width,height,0,gl.RGBA,gl.UNSIGNED_BYTE,null);sceneAllocatedWidth=width;sceneAllocatedHeight=height;}
  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,scene,0);
  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){if(!gl.isContextLost())fail('incomplete framebuffer');return;}
- use(sceneProgram);bind(sceneProgram,'wallpaper',wallpaper,0);two(sceneProgram,'size',width,height);two(sceneProgram,'sceneSize',sceneWidth,sceneHeight);two(sceneProgram,'origin',originX,originY);one(sceneProgram,'astro',theme==='Astro'?1:0);one(sceneProgram,'liveLayer',0);gl.drawArrays(gl.TRIANGLES,0,6);
+ use(sceneProgram);bind(sceneProgram,'wallpaper',wallpaper,0);two(sceneProgram,'size',width,height);two(sceneProgram,'sceneSize',sceneWidth,sceneHeight);two(sceneProgram,'origin',originX,originY);one(sceneProgram,'astro',theme==='Astro'?1:0);one(sceneProgram,'materialScale',materialScale);one(sceneProgram,'liveLayer',0);gl.drawArrays(gl.TRIANGLES,0,6);
  if(opticalEnabled()){
   gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);one(sceneProgram,'liveLayer',1);
   const sx=width/opticalLayout.width,sy=height/opticalLayout.height;
@@ -343,17 +346,17 @@ function drawCard(c,lean){
  if(selected){gl.uniform4f(loc(glassProgram,'styleShape'),preset.bevel,preset.refraction,preset.ior,preset.dispersion);gl.uniform4f(loc(glassProgram,'styleBody'),preset.blur,preset.diffusion,preset.saturation,preset.grain);gl.uniform4fv(loc(glassProgram,'styleTint'),preset.tint);gl.uniform4f(loc(glassProgram,'styleLight'),preset.reflection,preset.highlight,preset.shadow,0);gl.uniform4f(loc(glassProgram,'styleTone'),preset.brightness,preset.contrast,preset.edge,preset.power);gl.uniform4f(loc(glassProgram,'styleVeil'),preset.opacity,preset.adaptive,preset.density,preset.tintMin);two(glassProgram,'styleExtra',preset.tintMax,preset.model==='serpantinum'?2:preset.model==='glasswork'?1:0);}
  const now=performance.now()/1000,heads=new Float32Array(20),dirs=new Float32Array(10);
  two(glassProgram,'pointer',lean.px||0,lean.py||0);
- const liquid=liquidShape(c);one(glassProgram,'liquidAmplitude',liquid.amplitude);one(glassProgram,'liquidDirection',liquid.direction);
+ const liquid=liquidShape(c);one(glassProgram,'liquidAmplitude',liquid.amplitude/materialScale);one(glassProgram,'liquidDirection',liquid.direction);
  for(const [i,m] of (lean.meteors||[]).slice(0,5).entries()){
   const age=now-m.start;heads.set([m.x+age*m.speed*m.dx,m.y+age*m.speed*m.dy,m.tail,Math.min(1,age*8)*Math.min(1,Math.max(0,m.life-age)*3)],i*4);dirs.set([m.dx,m.dy],i*2);
  }
- gl.uniform4fv(loc(glassProgram,'meteorHead[0]'),heads);gl.uniform2fv(loc(glassProgram,'meteorDir[0]'),dirs);one(glassProgram,'auroraColor',lean.auroraColor||0);one(glassProgram,'effectSeed',lean.effectSeed||0);one(glassProgram,'motionTime',now);one(glassProgram,'rimStrength',c.rimStrength===undefined?1:c.rimStrength);one(glassProgram,'opaqueSurface',c.name==='NativePopup'?1:0);one(glassProgram,'fixedShape',c.name==='TopIsland'&&lean.lock!==undefined?lean.lock:c.fixedShape?1:0);two(glassProgram,'center',c.x+c.w/2,c.y+c.h/2);two(glassProgram,'halfSize',c.w/2,c.h/2);two(glassProgram,'lean',lean.x,lean.y);one(glassProgram,'radius',c.r);one(glassProgram,'capsuleContour',c.continuous?1:0);one(glassProgram,'surfaceOpacity',c.opacity===undefined?1:Math.max(0,Math.min(1,c.opacity)));one(glassProgram,'hover',lean.h||0);one(glassProgram,'press',lean.p||0);
+ gl.uniform4fv(loc(glassProgram,'meteorHead[0]'),heads);gl.uniform2fv(loc(glassProgram,'meteorDir[0]'),dirs);one(glassProgram,'auroraColor',lean.auroraColor||0);one(glassProgram,'effectSeed',lean.effectSeed||0);one(glassProgram,'motionTime',now);one(glassProgram,'rimStrength',c.rimStrength===undefined?1:c.rimStrength);one(glassProgram,'opaqueSurface',c.name==='NativePopup'?1:0);one(glassProgram,'fixedShape',c.name==='TopIsland'&&lean.lock!==undefined?lean.lock:c.fixedShape?1:0);two(glassProgram,'center',(c.x+c.w/2)/materialScale,(c.y+c.h/2)/materialScale);two(glassProgram,'halfSize',c.w/(2*materialScale),c.h/(2*materialScale));two(glassProgram,'lean',lean.x,lean.y);one(glassProgram,'radius',c.r/materialScale);one(glassProgram,'capsuleContour',c.continuous?1:0);one(glassProgram,'surfaceOpacity',c.opacity===undefined?1:Math.max(0,Math.min(1,c.opacity)));one(glassProgram,'hover',lean.h||0);one(glassProgram,'press',lean.p||0);
  const pad=26+Math.ceil(liquid.amplitude*2),clip=c.clip||{left:0,top:0,right:width,bottom:height},left=Math.max(0,Math.floor(c.x-pad),Math.ceil(clip.left)),top=Math.max(0,Math.floor(c.y-pad),Math.ceil(clip.top)),right=Math.min(width,Math.ceil(c.x+c.w+pad),Math.floor(clip.right)),bottom=Math.min(height,Math.ceil(c.y+c.h+pad),Math.floor(clip.bottom));
  gl.scissor(left,height-bottom,Math.max(0,right-left),Math.max(0,bottom-top));gl.drawArrays(gl.TRIANGLES,0,6);if(c.name==='Dock'){
   if(nativeDesktopBounds){const x=26+(c.clipOffsetX||0)-pad,y=26+(c.clipOffsetY||0)+(c.insetY||0)-pad;postOutline('dock-shape',[[x,y],[x+c.w+pad*2,y],[x+c.w+pad*2,y+c.h+pad*2],[x,y+c.h+pad*2]]);}
   else dockOutline(c,lean);
  }}
-function render(){if(!loaded||gl.isContextLost())return;const started=performance.now();if(sceneDirty)composeScene();gl.viewport(0,0,width,height);use(glassProgram);bind(glassProgram,'scene',scene,0);bind(glassProgram,'wallpaper',wallpaper,1);two(glassProgram,'size',width,height);two(glassProgram,'sceneSize',sceneWidth,sceneHeight);two(glassProgram,'origin',originX,originY);one(glassProgram,'astro',theme==='Astro'?1:0);one(glassProgram,'material',material);gl.disable(gl.BLEND);gl.disable(gl.SCISSOR_TEST);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.enable(gl.SCISSOR_TEST);
+function render(){if(!loaded||gl.isContextLost())return;const started=performance.now();if(sceneDirty)composeScene();gl.viewport(0,0,width,height);use(glassProgram);bind(glassProgram,'scene',scene,0);bind(glassProgram,'wallpaper',wallpaper,1);two(glassProgram,'size',width,height);two(glassProgram,'sceneSize',sceneWidth,sceneHeight);two(glassProgram,'origin',originX,originY);one(glassProgram,'astro',theme==='Astro'?1:0);one(glassProgram,'materialScale',materialScale);one(glassProgram,'material',material);gl.disable(gl.BLEND);gl.disable(gl.SCISSOR_TEST);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.enable(gl.SCISSOR_TEST);
 
  one(glassProgram,'adaptiveInk',cards.some(c=>c.adaptiveInk)?devicePixelRatio:0);
  surfaceCards=measureSurfaces();const outlines=[];
@@ -377,7 +380,7 @@ function frame(now){raf=0;if(!loaded)return;const dt=Math.max(.001,Math.min((now
  if(theme==='Astro'&&inside&&seconds>=(v.nextMeteor||0)){
   if(v.meteors.length<5){
    const angle=.15+Math.random()*.48,speed=190+Math.random()*300;
-   v.meteors.push({start:seconds,x:-c.w/2-30+Math.random()*c.w*.75,y:-c.h/2-12+Math.random()*c.h*.7,dx:Math.cos(angle),dy:Math.sin(angle),speed,tail:55+Math.random()*80,life:.55+Math.random()*1.15});
+   v.meteors.push({start:seconds,x:(-.5+Math.random()*.75)*c.w/materialScale-30,y:(-.5+Math.random()*.7)*c.h/materialScale-12,dx:Math.cos(angle),dy:Math.sin(angle),speed,tail:55+Math.random()*80,life:.55+Math.random()*1.15});
   }
   v.nextMeteor=seconds+.16+Math.random()*.72;
  }
@@ -402,7 +405,7 @@ function uploadBackdrop(source){if(contextLost||gl.isContextLost())return;gl.act
 function syncLive(){const optical=opticalEnabled();if(optical!==opticalWasEnabled){opticalWasEnabled=optical;buildScene();}stats.liveBackground=optical&&[...opticalTextures.values()].some(s=>s.texture)?'optical':'wallpaper';}
 function loadWallpaper(version,file=wallpaperFile){version=String(version);file=/^wallpaper(?:-monitor-(?:neutral|-?\d+--?\d+-\d+-\d+(?:-[A-F0-9]{24})?))?\.png$/.test(file)?file:'wallpaper.png';if(wallpaperLoading&&wallpaperVersion===version&&wallpaperFile===file)return;wallpaperVersion=version;wallpaperFile=file;if(loaded&&wallpaperLoadedVersion===version&&wallpaperLoadedFile===file){if(wallpaperLoading){wallpaperRequest++;wallpaperLoading=false;}post('wallpaper-loaded:'+version);return;}wallpaperLoading=true;const request=++wallpaperRequest,img=new Image();img.onload=()=>{if(contextLost||gl.isContextLost()||request!==wallpaperRequest)return;wallpaperLoading=false;uploadBackdrop(img);wallpaperLoadedVersion=version;wallpaperLoadedFile=file;syncLive();post('wallpaper-loaded:'+version);};img.onerror=()=>{if(!contextLost&&request===wallpaperRequest){wallpaperLoading=false;fail('wallpaper load failed');}};img.src=file+'?v='+encodeURIComponent(version);}
 // A native layout can reset window regions even when the next local points match.
-subscribe(m=>{if(m.type==='display-recovery'){outlineKeys.clear();buildScene();}else if(m.type==='layout'){outlineKeys.clear();nativeDesktopBounds=!!m.nativeDesktopBounds;const sw=m.sceneWidth||m.width,sh=m.sceneHeight||m.height,ox=m.originX||0,oy=m.originY||0;const rebuild=width!==m.width||height!==m.height||theme!==m.theme||sceneWidth!==sw||sceneHeight!==sh||originX!==ox||originY!==oy;width=m.width;height=m.height;sceneWidth=sw;sceneHeight=sh;originX=ox;originY=oy;cards=m.cards;theme=m.theme;paused=m.paused;syncLive();if(rebuild)buildScene();else wake();}else if(m.type==='geometry'){cards=m.cards;if(m.externallyDriven)wake();else if(loaded)render();}else if(m.type==='pointer'){const before=mouse;mouse={x:m.x,y:m.y,down:!!m.down};if(!paused&&cards.some(c=>(mouse.x>=c.x&&mouse.x<=c.x+c.w&&mouse.y>=c.y&&mouse.y<=c.y+c.h)||(before.x>=c.x&&before.x<=c.x+c.w&&before.y>=c.y&&before.y<=c.y+c.h)))wake();}else if(m.type==='wallpaper')loadWallpaper(m.version,m.file);else if(m.type==='stats')post('stats:'+JSON.stringify({...stats,cpuTimings:timingSnapshot(),presentationMeasured:false}));});
+subscribe(m=>{if(m.type==='display-recovery'){outlineKeys.clear();buildScene();}else if(m.type==='layout'){outlineKeys.clear();nativeDesktopBounds=!!m.nativeDesktopBounds;const sw=m.sceneWidth||m.width,sh=m.sceneHeight||m.height,ox=m.originX||0,oy=m.originY||0;const scale=Number.isFinite(m.materialScale)?Math.max(.5,Math.min(8,m.materialScale)):1;const rebuild=materialScale!==scale||width!==m.width||height!==m.height||theme!==m.theme||sceneWidth!==sw||sceneHeight!==sh||originX!==ox||originY!==oy;materialScale=scale;width=m.width;height=m.height;sceneWidth=sw;sceneHeight=sh;originX=ox;originY=oy;cards=m.cards;theme=m.theme;paused=m.paused;syncLive();if(rebuild)buildScene();else wake();}else if(m.type==='geometry'){cards=m.cards;if(m.externallyDriven)wake();else if(loaded)render();}else if(m.type==='pointer'){const before=mouse;mouse={x:m.x,y:m.y,down:!!m.down};if(!paused&&cards.some(c=>(mouse.x>=c.x&&mouse.x<=c.x+c.w&&mouse.y>=c.y&&mouse.y<=c.y+c.h)||(before.x>=c.x&&before.x<=c.x+c.w&&before.y>=c.y&&before.y<=c.y+c.h)))wake();}else if(m.type==='wallpaper')loadWallpaper(m.version,m.file);else if(m.type==='stats')post('stats:'+JSON.stringify({...stats,cpuTimings:timingSnapshot(),presentationMeasured:false}));});
 canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();contextLost=true;loaded=false;wallpaperLoading=false;stats.ready=false;wallpaperRequest++;syncLive();cancelAnimationFrame(raf);raf=0;clearTimeout(recoveryTimer);recoveryTimer=setTimeout(()=>{if(contextLost)fail('graphics recovery timed out');},10000);});
 canvas.addEventListener('webglcontextrestored',()=>{clearTimeout(recoveryTimer);contextLost=false;try{initialize();loadWallpaper(wallpaperVersion);opticalPost('optical-reset');}catch(e){fail(e);}});
 document.addEventListener('visibilitychange',syncLive);

@@ -58,6 +58,12 @@ fn msn_is_first_and_its_current_local_day_survives_a_cache_only_restart() {
     assert_eq!(sample.sunset.as_deref(), Some("2026-11-24T17:21"));
     let stored = cache::load(dir.path(), &place).unwrap().unwrap();
     assert_eq!(stored.updated_at, sample.updated_at);
+    for forecast in [&sample, &stored] {
+        assert_eq!(forecast.source_label(), "微软天气 · 中国天气网");
+        assert_eq!(forecast.sample_local_label().as_deref(), Some("11-24 19:42"));
+    }
+    let expired = cached(&place, dir.path(), now + 2 * HOUR, None, vec![]);
+    assert_eq!(expired.forecast.unwrap().sample_local_label().as_deref(), Some("11-24 19:42"));
     assert_ne!(sample.updated_at, sample.fetched_at);
     let data = fs::read_to_string(dir.path().join("forecast-28.68396-115.85306.json")).unwrap();
     assert!(!data.contains("do-not-cache-profile"));
@@ -401,5 +407,76 @@ fn failure_preserves_cache_bytes_and_city_switch_does_not_inherit_sample() {
     assert_eq!(
         cached(&nanchang, scope.path(), now.get(), None, vec![]).state,
         State::Expired
+    );
+}
+
+/// The Chromium test consumes this verified trace instead of inventing a
+/// separate JavaScript weather payload. No live transport or host settings.
+#[test]
+fn sidebar_fixture_tracks_msn_outage_slot_and_distinct_place() {
+    use Endpoint::*;
+    use Route::*;
+    let place = nanchang();
+    let dir = tempfile::tempdir().unwrap();
+    let now = chrono::DateTime::parse_from_rfc3339("2026-11-24T19:45:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+    let online = Script::new([(Https, MsnWeather, Ok(MSN_PAGE))]);
+    let report = refresh(&online, &place, dir.path(), || now);
+    online.done();
+    let fresh = report.sidebar_payload(&place);
+    let outage = Script::new([
+        (Https, MsnWeather, Err(Error::Timeout)),
+        (Https, CmaGrapes, Err(Error::Timeout)),
+        (Https, Civil, Err(Error::Connection)),
+        (DnsRecovery, Civil, Err(Error::DnsRecovery)),
+        (DnsRecovery, CmaGrapes, Err(Error::DnsRecovery)),
+    ]);
+    let saved = refresh(&outage, &place, dir.path(), || now + 60_000).sidebar_payload(&place);
+    outage.done();
+    let expired = cached(&place, dir.path(), now + 2 * HOUR, None, vec![]).sidebar_payload(&place);
+    assert_eq!(fresh["temp"], 12.);
+    assert_eq!(fresh["source"], "微软天气 · 中国天气网");
+    assert_eq!(fresh["kind"], "observation");
+    assert_eq!(fresh["updatedAt"], now - 132_000);
+    assert_eq!(fresh["utcOffsetSeconds"], 28800);
+    assert!(fresh["validUntil"].is_null());
+    assert_eq!(fresh["sunrise"], "2026-11-24T06:46");
+    assert_eq!(fresh["sunset"], "2026-11-24T17:21");
+    assert!(fresh["ready"] == true && fresh["stale"] == false);
+    assert!(saved["ready"] == true && saved["stale"] == true);
+    assert!(expired["ready"] == false && expired["reason"] == "缓存已过期");
+    for item in [&saved, &expired] {
+        for key in ["updatedAt", "source", "condition", "feelsLike"] {
+            assert_eq!(&item[key], &fresh[key], "{key}");
+        }
+    }
+    let other = Place::new(place.name(), 28.3, 116.9).unwrap();
+    let absent = cached(&other, dir.path(), now, None, vec![]).sidebar_payload(&other);
+    assert!(absent["ready"] == false && absent["temp"].is_null() && absent["source"].is_null());
+    let slot_script = Script::new([
+        (Https, MsnWeather, Err(Error::Timeout)),
+        (Https, CmaGrapes, Err(Error::Timeout)),
+        (Https, Civil, Ok(HOURLY)),
+        (Https, CivilLight, Ok(DAILY)),
+    ]);
+    let separate = tempfile::tempdir().unwrap();
+    let slot = refresh(&slot_script, &place, separate.path(), || SLOT_AT).sidebar_payload(&place);
+    slot_script.done();
+    assert_eq!(slot["validUntil"], SLOT_END);
+    assert_eq!(slot["kind"], "model");
+    let siblings = Script::new([(Https, Geocoding, Ok(r#"{"results":[
+        {"id":1234,"name":"南昌","admin3":"示例县","country":"中国","latitude":28.3,"longitude":116.9,"feature_code":"PPL"}
+    ]}"#))]);
+    let matches = location::search(&siblings, "南昌", true).unwrap();
+    siblings.done();
+    assert_eq!(matches.len(), 2);
+    assert_eq!(matches[0].coordinates(), place.coordinates());
+    assert_eq!(matches[1].coordinates(), other.coordinates());
+    println!(
+        "WEATHER_CARD_FIXTURE={}",
+        serde_json::json!({
+            "msn":fresh,"outage":saved,"expired":expired,"other":absent,"slot":slot,"matches":matches
+        })
     );
 }

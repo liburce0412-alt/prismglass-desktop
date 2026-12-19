@@ -32,8 +32,9 @@ use windows::{
         },
         UI::{
             Controls::Dialogs::{
-                GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST,
-                OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+                CommDlgExtendedError, GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_DONTADDTORECENT,
+                OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_NODEREFERENCELINKS,
+                OFN_PATHMUSTEXIST, OPENFILENAMEW,
             },
             Input::KeyboardAndMouse::{
                 INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -351,15 +352,11 @@ pub fn clipboard_history() -> io::Result<()> {
     Err(io::Error::other("无法打开 Windows 剪贴板历史"))
 }
 
-pub(super) fn pick_photo(hwnd: HWND) -> Option<PathBuf> {
-    photo_dialog(hwnd, false).into_iter().next()
+pub(super) fn pick_photo(hwnd: HWND) -> io::Result<Option<PathBuf>> {
+    Ok(pick_photos(hwnd, false)?.into_iter().next())
 }
 
-pub(super) fn pick_photos(hwnd: HWND) -> Vec<PathBuf> {
-    photo_dialog(hwnd, true)
-}
-
-fn photo_dialog(hwnd: HWND, multiple: bool) -> Vec<PathBuf> {
+pub fn pick_photos(hwnd: HWND, multiple: bool) -> io::Result<Vec<PathBuf>> {
     let mut name = vec![0u16; 32768];
     let mut prompt = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -367,30 +364,47 @@ fn photo_dialog(hwnd: HWND, multiple: bool) -> Vec<PathBuf> {
         lpstrFile: PWSTR(name.as_mut_ptr()),
         nMaxFile: name.len() as u32,
         lpstrFilter: w!("照片 (JPG/PNG)\0*.jpg;*.jpeg;*.png\0"),
-        lpstrTitle: w!("为照片组件选择 JPG 或 PNG"),
-        Flags: OFN_NOCHANGEDIR | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
+        lpstrTitle: if multiple { w!("添加桌面照片") } else { w!("更换这张照片") },
+        Flags: OFN_NOCHANGEDIR
+            | OFN_FILEMUSTEXIST
+            | OFN_PATHMUSTEXIST
+            | OFN_NODEREFERENCELINKS
+            | OFN_DONTADDTORECENT
+            | OFN_EXPLORER,
         ..Default::default()
     };
     if multiple {
-        prompt.Flags |= OFN_EXPLORER | OFN_ALLOWMULTISELECT;
+        prompt.Flags |= OFN_ALLOWMULTISELECT;
     }
     if !unsafe { GetOpenFileNameW(&mut prompt) }.as_bool() {
-        return Vec::new();
+        let reason = unsafe { CommDlgExtendedError() }.0;
+        return if reason == 0 {
+            Ok(Vec::new())
+        } else {
+            Err(io::Error::other(format!("Windows 文件选择器未完成 ({reason})")))
+        };
     }
+    selected_photo_paths(&name, multiple)
+}
+
+fn selected_photo_paths(name: &[u16], multiple: bool) -> io::Result<Vec<PathBuf>> {
+    use std::path::Component;
     // Explorer returns a full path for one item, or a directory followed by file names.
     let mut paths = name
         .split(|&c| c == 0)
         .take_while(|s| !s.is_empty())
         .map(|s| PathBuf::from(OsString::from_wide(s)));
-    let Some(first) = paths.next() else {
-        return Vec::new();
-    };
-    let others: Vec<_> = paths.map(|name| first.join(name)).collect();
-    if others.is_empty() {
-        vec![first]
-    } else {
-        others
+    let first = paths.next().filter(|path| path.is_absolute())
+        .ok_or_else(|| io::Error::other("Windows 未返回完整照片路径"))?;
+    let mut other = Vec::new();
+    for leaf in paths {
+        let mut name = leaf.components();
+        if !multiple || !matches!(name.next(), Some(Component::Normal(_))) || name.next().is_some() {
+            return Err(io::Error::other("Windows 返回了无效照片选项"));
+        }
+        other.push(first.join(leaf));
     }
+    Ok(if other.is_empty() { vec![first] } else { other })
 }
 
 pub(super) fn photo_file(path: &Path) -> io::Result<(Vec<u8>, Raster)> {
@@ -402,9 +416,11 @@ pub(super) fn photo_file(path: &Path) -> io::Result<(Vec<u8>, Raster)> {
         return Err(io::Error::other("请选择本机磁盘上的 JPG 或 PNG 照片"));
     }
     let mut bytes = vec![];
-    fs::File::open(path)?
-        .take(LIMIT + 1)
-        .read_to_end(&mut bytes)?;
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("请选择普通图片文件"));
+    }
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LIMIT {
         return Err(io::Error::other("照片文件超过 24 MiB"));
     }
@@ -424,4 +440,24 @@ pub(super) fn store_photo(path: &Path, bytes: &[u8]) -> io::Result<()> {
     next.as_file().sync_all()?;
     next.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod photo_picker_tests {
+    use super::*;
+
+    #[test]
+    fn explorer_photo_result_preserves_unicode_multi_paths_and_rejects_invalid_leaves() {
+        let absolute = r"C:\synthetic fixture\蓝色 card.png";
+        assert_eq!(selected_photo_paths(&wide(absolute), false).unwrap(), [PathBuf::from(absolute)]);
+        assert_eq!(selected_photo_paths(&wide(absolute), true).unwrap(), [PathBuf::from(absolute)]);
+        let multiple = wide("C:\\synthetic fixture\0蓝色 card.png\0第二张.jpg\0");
+        assert_eq!(selected_photo_paths(&multiple, true).unwrap(), [
+            PathBuf::from(absolute),
+            PathBuf::from(r"C:\synthetic fixture\第二张.jpg"),
+        ]);
+        assert!(selected_photo_paths(&multiple, false).is_err());
+        assert!(selected_photo_paths(&wide("C:\\synthetic fixture\0..\\escape.png\0"), true).is_err());
+        assert!(selected_photo_paths(&wide("C:\\synthetic fixture\0D:\\escape.png\0"), true).is_err());
+    }
 }

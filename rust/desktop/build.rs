@@ -5,15 +5,19 @@ fn main() {
     desktop_icon::link("prismglass-desktop");
     println!("cargo:rerun-if-changed=src/optical.hlsl");
     println!("cargo:rustc-check-cfg=cfg(precompiled_optical_shader)");
-    #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         workspace_assets();
-        compile_optics();
-        println!("cargo:rustc-cfg=precompiled_optical_shader");
+        // Asset files are target inputs even when the build script runs on
+        // Linux. Only FXC requires a Windows host; cross-built binaries use
+        // the same optical shader source through the runtime compiler.
+        #[cfg(windows)]
+        {
+            compile_optics();
+            println!("cargo:rustc-cfg=precompiled_optical_shader");
+        }
     }
 }
 
-#[cfg(windows)]
 fn workspace_assets() {
     use std::{env, fs, path::PathBuf, process::Command};
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());

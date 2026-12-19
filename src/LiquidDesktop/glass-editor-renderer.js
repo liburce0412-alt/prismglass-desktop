@@ -211,7 +211,7 @@ void main(){
     }
     function spring(region, name, goal, seconds) {
       const velocity = name + 'Velocity';
-      if (reduced.matches) { region[name] = goal; region[velocity] = 0; return; }
+      if (options.reducedMotion || reduced.matches) { region[name] = goal; region[velocity] = 0; return; }
       const omega = name === 'press' ? 32 : 22, delta = region[name] - goal, c = region[velocity] + omega * delta, decay = Math.exp(-omega * seconds);
       region[name] = goal + (delta + c * seconds) * decay; region[velocity] = (region[velocity] - omega * c * seconds) * decay;
       if (Math.abs(region[name] - goal) < .0005 && Math.abs(region[velocity]) < .01) { region[name] = goal; region[velocity] = 0; }
@@ -226,7 +226,7 @@ void main(){
       let changing = false;
       const ink = options.textTheme === 'Astro' ? 2 : options.textTheme === 'Sky' ? 1 : 0;
       for (const region of regions) {
-        const inside = point.x >= region.x && point.x <= region.x + region.width && point.y >= region.y && point.y <= region.y + region.height;
+        const inside = options.interaction > 0 && point.x >= region.x && point.x <= region.x + region.width && point.y >= region.y && point.y <= region.y + region.height;
         spring(region, 'hover', inside ? 1 : 0, seconds); spring(region, 'press', inside && point.down ? 1 : 0, seconds);
         changing = changing || Math.abs(region.hoverVelocity) > .01 || Math.abs(region.pressVelocity) > .01;
         const material = materialFor(region.preset); gl.bufferSubData(gl.ARRAY_BUFFER, 0, region.vertices);
@@ -265,7 +265,11 @@ void main(){
     listen(reduced, 'change', () => { previous = 0; wake(); });
     listen(canvas, 'webglcontextlost', event => { event.preventDefault(); lost = true; stats.ready = false; cancelAnimationFrame(request); request = 0; error('WebGL context lost; waiting for recovery.'); });
     listen(canvas, 'webglcontextrestored', () => { try { setup(); lost = false; stats.ready = true; document.documentElement.dataset.glassLabState = 'ready'; previous = 0; wake(); } catch (failure) { error(failure); } });
-    const changes = new MutationObserver(() => { dirtyLayout = true; wake(); });
+    // The fixed status label can change on an asynchronous save acknowledgement
+    // without changing any glass geometry or optical inputs.
+    const changes = new MutationObserver(records => {
+      if (records.some(record => !config.statusLabel?.contains(record.target))) { dirtyLayout = true; wake(); }
+    });
     changes.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-glass-preset', 'data-glass-radius'] });
     function loadWallpaper(url) {
       const serial = ++wallpaperRequest;
@@ -292,25 +296,39 @@ void main(){
       return this.state();
     };
     this.update = function (next) {
-      if (next.textTheme === 'Sky' || next.textTheme === 'Astro') options.textTheme = next.textTheme;
-      for (const name of ['refraction', 'blur', 'interaction']) if (Number.isFinite(Number(next[name]))) options[name] = clamp(Number(next[name]), 0, 3);
-      if (typeof next.motion === 'boolean') options.motion = next.motion;
-      if (Object.prototype.hasOwnProperty.call(next, 'overrides')) { options.overrides = presets.normalizeOverrides(next.overrides); materialCache.clear(); }
-      if (Object.prototype.hasOwnProperty.call(next, 'presets')) { options.presets = Array.isArray(next.presets) ? next.presets.slice(0, 64) : []; materialCache.clear(); }
-      if (typeof next.suspended === 'boolean') { options.suspended = next.suspended; if (options.suspended) { cancelAnimationFrame(request); request = 0; } }
-      if (typeof next.backgroundUrl === 'string' && next.backgroundUrl && next.backgroundUrl !== options.backgroundUrl) { options.backgroundUrl = next.backgroundUrl; loadWallpaper(next.backgroundUrl); }
-      if (['wallpaper', 'light', 'dark', 'grid'].includes(next.background)) { options.background = next.background; dirtyScene = true; }
-      previous = 0; wake(); return this.state();
+      let changed = false;
+      function set(name, value, equal = Object.is) {
+        if (equal(options[name], value)) return false;
+        options[name] = value; changed = true; return true;
+      }
+      if (next.textTheme === 'Sky' || next.textTheme === 'Astro') set('textTheme', next.textTheme);
+      for (const name of ['refraction', 'blur', 'interaction']) if (Number.isFinite(Number(next[name]))) set(name, clamp(Number(next[name]), 0, 3));
+      if (typeof next.motion === 'boolean') set('motion', next.motion);
+      if (typeof next.reducedMotion === 'boolean') set('reducedMotion', next.reducedMotion);
+      if (Object.prototype.hasOwnProperty.call(next, 'overrides') &&
+          set('overrides', presets.normalizeOverrides(next.overrides), presets.sameSettings)) materialCache.clear();
+      if (Object.prototype.hasOwnProperty.call(next, 'presets') &&
+          set('presets', Array.isArray(next.presets) ? next.presets.slice(0, 64) : [], presets.sameSettings)) materialCache.clear();
+      if (typeof next.suspended === 'boolean' && set('suspended', next.suspended) && options.suspended) {
+        cancelAnimationFrame(request); request = 0;
+      }
+      if (typeof next.backgroundUrl === 'string' && next.backgroundUrl && next.backgroundUrl !== options.backgroundUrl) {
+        // Loading does not repaint the old scene; the new decoded image will wake it.
+        options.backgroundUrl = next.backgroundUrl; loadWallpaper(next.backgroundUrl);
+      }
+      if (['wallpaper', 'light', 'dark', 'grid'].includes(next.background) && set('background', next.background)) dirtyScene = true;
+      if (changed) { previous = 0; wake(); }
+      return this.state();
     };
     this.refresh = () => { dirtyLayout = true; wake(); };
-    this.state = () => ({ ready: stats.ready, options: Object.assign({}, options), regions: regions.length, wallpaperLoaded: !!image, wallpaperUrl: wallpaperUrl, reducedMotion: reduced.matches, errors: stats.errors.slice() });
+    this.state = () => ({ ready: stats.ready, framePending: !!request, options: Object.assign({}, options), regions: regions.length, wallpaperLoaded: !!image, wallpaperUrl: wallpaperUrl, reducedMotion: reduced.matches, errors: stats.errors.slice() });
     this.destroy = () => { stopped = true; wallpaperRequest++; cancelAnimationFrame(request); disposeListeners.forEach(dispose => dispose()); resize.disconnect(); changes.disconnect(); if (!lost) { gl.deleteTexture(texture); gl.deleteBuffer(buffer); gl.deleteProgram(program); } stats.ready = false; };
   }
   window.GlassLab = {
     presets: presets, stats: stats,
     init: async function (config) { if (active) active.destroy(); stats.errors.length = 0; stats.frames = stats.sceneUploads = 0; active = new Renderer(config); return await active.load(); },
     updateOptions: function (options) { return active ? active.update(options || {}) : null; },
-    setPreset: function (element, key) { const node = typeof element === 'string' ? document.querySelector(element) : element; if (!node || typeof key !== 'string' || !/^(?:[A-J]|user-[0-9a-f]{32})$/.test(key)) return false; node.dataset.glassPreset = key; if (active) active.refresh(); return true; },
+    setPreset: function (element, key) { const node = typeof element === 'string' ? document.querySelector(element) : element; if (!node || typeof key !== 'string' || !/^(?:[A-J]|user-[0-9a-f]{32})$/.test(key)) return false; if (node.dataset.glassPreset !== key) { node.dataset.glassPreset = key; if (active) active.refresh(); } return true; },
     refresh: function () { if (active) active.refresh(); },
     getState: function () { return active ? active.state() : { ready: false }; },
     destroy: function () { if (active) active.destroy(); active = null; }

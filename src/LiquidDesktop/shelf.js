@@ -37,8 +37,62 @@
  document.querySelectorAll('[data-mode]').forEach(el=>{el.onclick=()=>{clearTimeout(hoverTimer);cancelClose();const next=el.dataset.mode;if(opened&&mode===next&&pinned){pinned=false;action('close');}else{pinned=true;action('pin-mode',next);}};el.addEventListener('pointerenter',()=>{clearTimeout(hoverTimer);cancelClose();if(!pinned&&(!opened||mode!==el.dataset.mode))hoverTimer=setTimeout(()=>{if(!pinned)action('hover-mode',el.dataset.mode);},210);});el.addEventListener('pointerleave',closeLater);});
  $('panel').addEventListener('pointerenter',()=>{clearTimeout(hoverTimer);cancelClose();});$('panel').addEventListener('pointerleave',closeLater);$('panel').addEventListener('pointerdown',()=>{clearTimeout(hoverTimer);cancelClose();pinned=true;action('pin');});document.querySelectorAll('[data-system]').forEach(el=>el.onclick=()=>action('system',el.dataset.system));$('close').onclick=()=>action('close');$('browse').onclick=()=>{page('files');action('home');};for(const id of ['back','up','home','pick','more','explorer','copy'])$(id).onclick=()=>{if(['back','up','home','pick'].includes(id)){$('filter').value='';clearTimeout(filterTimer);}action(id);};
  $('quota-refresh').onclick=()=>action('quota-refresh');
- $('note-save').onclick=()=>action('note-save',$('note-text').value);$('note-text').oninput=()=>{action('note-dirty');$('message').textContent='有未保存的修改';summary('notes','未保存');};$('task-form').onsubmit=e=>{e.preventDefault();const value=$('task-input').value.trim();if(value){action('task-add',value);$('task-input').value='';}};$('countdown-form').onsubmit=e=>{e.preventDefault();post({action:'countdown-save',value:$('countdown-title').value,date:$('countdown-date').value});};
- $('link-form').onsubmit=e=>{e.preventDefault();post({action:'link-add',value:$('link-name').value,url:$('link-url').value});};$('link-restore').onclick=()=>action('link-restore');
+ $('note-save').onclick=()=>action('note-save',$('note-text').value);$('note-text').oninput=()=>{action('note-dirty');$('message').textContent='有未保存的修改';summary('notes','未保存');};$('countdown-form').onsubmit=e=>{e.preventDefault();post({action:'countdown-save',value:$('countdown-title').value,date:$('countdown-date').value});};
+ let taskRevision=null, pendingTaskAdd=null;
+ const taskField=$('task-input'),taskSubmit=$('task-form').querySelector('button');
+ $('task-form').onsubmit=e=>{
+  e.preventDefault();
+  const value=taskField.value.trim();
+  if(!value||pendingTaskAdd!==null)return;
+  if(taskRevision===null){action('task-add',value);taskField.value='';return;}
+  pendingTaskAdd=taskField.value;taskSubmit.disabled=true;
+  action('task-add',value);
+ };
+ function taskRows(state){
+  taskRevision=Number.isSafeInteger(state.taskRevision)?state.taskRevision:null;
+  const tasks=state.tasks||[],list=$('tasks-list');
+  list.replaceChildren();
+  for(const task of tasks){
+   const button=document.createElement('button');button.className='task'+(task.done?' done':'');
+   button.innerHTML='<i></i><span></span>';button.querySelector('span').textContent=task.text;
+   button.setAttribute('aria-label',(task.done?'标记未完成：':'完成：')+task.text);
+   if(taskRevision===null){button.onclick=()=>action('task-toggle',task.id);list.append(button);continue;}
+   const edit={value:task.id,revision:taskRevision,previousText:task.text,previousDone:task.done};
+   button.onclick=()=>post({action:'task-toggle',...edit});
+   const remove=document.createElement('button');remove.className='link-remove';remove.textContent='×';
+   remove.setAttribute('aria-label','删除：'+task.text);
+   remove.onclick=()=>post({action:'task-remove',...edit});
+   const row=document.createElement('div');row.className='task-row';row.append(button,remove);list.append(row);
+  }
+  $('tasks-empty').hidden=tasks.length>0;
+ }
+ let editingLink=null, linkSavePending=false;
+ function pendingLinkSave(waiting){
+  linkSavePending=waiting;
+  for(const id of ['link-submit','link-cancel','link-name','link-url'])$(id).disabled=waiting;
+ }
+ function finishLinkEdit(){
+  editingLink=null;pendingLinkSave(false);
+  $('link-submit').textContent='添加';$('link-submit').disabled=false;$('link-cancel').hidden=true;
+  $('link-name').value='';$('link-url').value='';
+ }
+ function editLink(link){
+  if(editingLink){$('message').textContent='请先保存或取消当前链接修改';return;}
+  editingLink={...link};
+  $('link-submit').textContent='保存修改';$('link-cancel').hidden=false;
+  $('link-name').value=link.name;$('link-url').value=link.url;
+  $('link-name').focus();
+ }
+ $('link-form').onsubmit=e=>{
+  e.preventDefault();
+  if(linkSavePending)return;
+  if(!editingLink){post({action:'link-add',value:$('link-name').value,url:$('link-url').value});return;}
+  pendingLinkSave(true);
+  post({action:'link-edit',value:editingLink.id,previousName:editingLink.name,previousUrl:editingLink.url,
+   title:$('link-name').value,url:$('link-url').value});
+ };
+ $('link-cancel').onclick=()=>{finishLinkEdit();$('message').textContent='已取消修改';};
+ $('link-restore').onclick=()=>action('link-restore');
  $('calculator-form').onsubmit=e=>{e.preventDefault();try{const result=String(calculate($('calculator-input').value));$('calculator-result').textContent=result;summary('calculator','= '+result);$('calculator-result').classList.remove('invalid');}catch(error){$('calculator-result').textContent=error.message;$('calculator-result').classList.add('invalid');}};
  document.querySelectorAll('[data-key]').forEach(button=>button.onclick=()=>{const input=$('calculator-input'),key=button.dataset.key;if(key==='clear'){input.value='';$('calculator-result').textContent='0';summary('calculator','四则运算');$('calculator-result').classList.remove('invalid');}else if(key==='back'){const start=input.selectionStart,end=input.selectionEnd;input.setRangeText('',start===end?Math.max(0,start-1):start,end,'end');}else if(input.value.length<240)input.setRangeText(key,input.selectionStart,input.selectionEnd,'end');input.focus();});
  $('filter').addEventListener('input',()=>{clearTimeout(filterTimer);filterTimer=setTimeout(()=>action('filter',$('filter').value),240);});
@@ -47,11 +101,39 @@
  document.addEventListener('pointermove',e=>receiveGlass?.({type:'pointer',x:e.clientX,y:e.clientY,down:e.buttons===1}));document.addEventListener('pointerleave',()=>receiveGlass?.({type:'pointer',x:-999,y:-999,down:false}));document.addEventListener('pointerdown',e=>receiveGlass?.({type:'pointer',x:e.clientX,y:e.clientY,down:true}));document.addEventListener('pointerup',e=>receiveGlass?.({type:'pointer',x:e.clientX,y:e.clientY,down:false}));
  function size(n){return n<1024?n+' B':n<1048576?(n/1024).toFixed(0)+' KB':n<1073741824?(n/1048576).toFixed(1)+' MB':(n/1073741824).toFixed(1)+' GB';}
  function quota(snapshot,busy){const now=Date.now()/1000,fresh=snapshot.state==='fresh'&&snapshot.fetchedAt>0&&now>=snapshot.fetchedAt-30&&now-snapshot.fetchedAt<=600,week=snapshot.weekly,short=snapshot.shortTerm,known=fresh&&week&&Number.isFinite(week.remainingPercent),remaining=known?Math.max(0,Math.min(100,week.remainingPercent)):null,number=remaining===null?'—':String(Math.round(remaining));$('quota-remaining').textContent=remaining===null?'—':number+'%';document.querySelector('.quota-progress').style.strokeDasharray=remaining===null?'0 100':remaining+' 100';document.querySelector('[data-mode=quota]').setAttribute('aria-label',remaining===null?'Codex 周额度未知':'Codex 本周剩余 '+number+'%');document.querySelector('[data-mode=quota]').classList.toggle('quota-unknown',remaining===null);const percent=w=>w&&Number.isFinite(w.remainingPercent)?Math.round(Math.max(0,Math.min(100,w.remainingPercent)))+'%':'未提供';const reset=w=>w?.resetsAt>0?new Date(w.resetsAt*1000).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'未提供';$('quota-week-value').textContent=week?(fresh?'':'上次 ')+percent(week):'—';$('quota-week-reset').textContent=reset(week);$('quota-short-value').textContent=short?(fresh?'':'上次 ')+percent(short):'未提供';$('quota-short-label').textContent=short?(short.windowDurationMins%60===0?short.windowDurationMins/60+' 小时剩余':short.windowDurationMins+' 分钟剩余'):'短期额度';$('quota-short-reset').textContent=reset(short);$('quota-status').textContent=busy?'正在刷新…':fresh?snapshot.message||'已读取':snapshot.fetchedAt>0?'额度已过期，显示上次记录':snapshot.message||'尚未读取额度';$('quota-updated').textContent=snapshot.fetchedAt>0?'上次读取：'+new Date(snapshot.fetchedAt*1000).toLocaleString('zh-CN'):'等待读取';$('quota-refresh').disabled=!!busy;}
+ function countdown(title,date){
+  $('countdown-title').value=title;
+  $('countdown-date').value=date;
+  const now=new Date(),parts=date.split('-').map(Number);
+  const days=date?Math.round((Date.UTC(parts[0],parts[1]-1,parts[2])-Date.UTC(now.getFullYear(),now.getMonth(),now.getDate()))/86400000):NaN;
+  const valid=Number.isFinite(days);
+  $('countdown-name').textContent=valid?title:'尚未设置倒计时';
+  $('countdown-days').textContent=valid?Math.abs(days):'—';
+  $('countdown-label').textContent=valid?(days>0?'天后到来':days<0?'天前已到来':'就是今天'):'设置下方的名称和日期';
+  summary('countdown',valid?(days>0?days+' 天后':days<0?Math.abs(days)+' 天前':'就是今天'):'设置日期');
+ }
  function utilities(state){
   const pending=(state.tasks||[]).filter(task=>!task.done).length;summary('tasks',pending?pending+' 项待办':'暂无待办');summary('links',state.links?.length?state.links.length+' 个网址':'未添加');
-  if(state.countdownDate){const parts=state.countdownDate.split('-').map(Number),now=new Date(),days=Math.round((Date.UTC(parts[0],parts[1]-1,parts[2])-Date.UTC(now.getFullYear(),now.getMonth(),now.getDate()))/86400000);summary('countdown',Number.isFinite(days)?days>0?days+' 天后':days<0?Math.abs(days)+' 天前':'就是今天':'设置日期');}else summary('countdown','设置日期');
   const hidden=state.hiddenCards||[];arrange(hidden,state.cardOrder||[]);$('manage-list').replaceChildren();const heading=text=>{const label=document.createElement('h3');label.className='manage-heading';label.textContent=text;$('manage-list').append(label);};window.PrismCursorSettings?.update(state.cursor,state.cursorScale);heading('右侧 · 桌面空间');for(const name of Object.keys(titles).filter(key=>!['manage','files'].includes(key))){const button=document.createElement('button');button.className='manage-row';button.setAttribute('aria-pressed',String(!hidden.includes(name)));const label=document.createElement('span');label.textContent=titles[name];button.append(label,document.createElement('i'));button.onclick=()=>action('card-toggle',name);$('manage-list').append(button);}heading('左侧 · 桌面组件');const leftTitles={network:'网络与电池',Weather:'天气',Music:'音乐',Focus:'专注',Folders:'常用位置',System:'性能',Tools:'工具',Life:'生活'};for(const [name,title] of Object.entries(leftTitles)){const button=document.createElement('button');button.className='manage-row';button.setAttribute('aria-pressed',String(!(state.hiddenLeftCards||[]).includes(name)));const label=document.createElement('span');label.textContent=title;button.append(label,document.createElement('i'));button.onclick=()=>action('left-card-toggle',name);$('manage-list').append(button);}
-  $('links-list').replaceChildren();for(const link of state.links||[]){const row=document.createElement('div');row.className='link-row';const open=document.createElement('button');open.className='link-open';const label=document.createElement('span'),url=document.createElement('small');label.textContent=link.name;url.textContent=link.url;open.append(label,url);open.title=link.url;open.onclick=()=>action('link-open',link.id);const remove=document.createElement('button');remove.className='link-remove';remove.textContent='×';remove.setAttribute('aria-label','移除 '+link.name);remove.onclick=()=>action('link-remove',link.id);row.append(open,remove);$('links-list').append(row);}$('links-empty').hidden=!!state.links?.length;$('link-restore').hidden=!state.removedLink;$('link-restore').textContent=state.removedLink?'恢复：'+state.removedLink.name:'恢复最近移除的链接';
+  $('links-list').replaceChildren();
+  for(const link of state.links||[]){
+   const row=document.createElement('div');row.className='link-row';
+   const open=document.createElement('button');open.className='link-open';
+   const label=document.createElement('span'),url=document.createElement('small');
+   label.textContent=link.name;url.textContent=link.url;open.append(label,url);
+   open.title=link.url;open.onclick=()=>action('link-open',link.id);
+   if(state.linkEdit){
+    const edit=document.createElement('button');edit.className='link-remove';edit.textContent='✎';
+    edit.setAttribute('aria-label','编辑 '+link.name);edit.onclick=()=>editLink(link);
+    row.append(open,edit);
+   }else row.append(open);
+   const remove=document.createElement('button');remove.className='link-remove';remove.textContent='×';
+   remove.setAttribute('aria-label','移除 '+link.name);remove.onclick=()=>action('link-remove',link.id);
+   row.append(remove);$('links-list').append(row);
+  }
+  $('links-empty').hidden=!!state.links?.length;
+  $('link-restore').hidden=!state.removedLink;
+  $('link-restore').textContent=state.removedLink?'恢复：'+state.removedLink.name:'恢复最近移除的链接';
  }
  window.chrome?.webview?.addEventListener('message',event=>{const m=event.data;
   if(m.type==='layout'){const previous=layout;layout=m;selectionElement=null;document.body.dataset.theme=m.theme;document.documentElement.style.setProperty('--scale',m.scale);glass(true);if(!previous||previous.wallpaper!==m.wallpaper)receiveGlass?.({type:'wallpaper',version:m.wallpaper,file:m.wallpaperFile});wake();}
@@ -59,9 +141,18 @@
   else if(m.type==='cursor-settings')window.PrismCursorSettings?.update(m.settings,m.scale,m.busy);
   else if(m.type==='quota')quota(m.snapshot,m.busy);
   else if(m.type==='loading'){busy=true;$('status').textContent='正在读取…';$('more').disabled=true;}
-  else if(m.type==='error'||m.type==='saved'){if(!m.scope||m.scope===mode||m.scope==='cursor'&&mode==='manage')$('message').textContent=m.scope==='notes'&&m.type==='saved'&&m.text!==$('note-text').value?'新草稿未保存':m.message;if(m.type==='saved'&&m.scope==='notes')summary('notes',m.text===$('note-text').value?'已保存':'未保存');}
+  else if(m.type==='error'||m.type==='saved'){
+   if(m.action==='task-add'&&pendingTaskAdd!==null){
+    if(m.type==='saved'&&taskField.value===pendingTaskAdd)taskField.value='';
+    pendingTaskAdd=null;taskSubmit.disabled=false;
+   }
+   if(m.action==='link-edit'&&linkSavePending){
+    if(m.type==='saved')finishLinkEdit();
+    else pendingLinkSave(false);
+   }
+if(!m.scope||m.scope===mode||m.scope==='cursor'&&mode==='manage')$('message').textContent=m.scope==='notes'&&m.type==='saved'&&m.text!==$('note-text').value?'新草稿未保存':m.message;if(m.type==='saved'&&m.scope==='notes')summary('notes',m.text===$('note-text').value?'已保存':'未保存');}
   else if(m.type==='notes'){$('note-text').value=m.text;summary('notes',m.text.trim()?'已记录':'空白便笺');}
-  else if(m.type==='local-state'){const s=m.state;utilities(s);$('tasks-list').replaceChildren();for(const task of s.tasks){const button=document.createElement('button');button.className='task'+(task.done?' done':'');button.innerHTML='<i></i><span></span>';button.querySelector('span').textContent=task.text;button.setAttribute('aria-label',(task.done?'标记未完成：':'完成：')+task.text);button.onclick=()=>action('task-toggle',task.id);$('tasks-list').append(button);}$('tasks-empty').hidden=s.tasks.length>0;$('countdown-title').value=s.countdownTitle;$('countdown-date').value=s.countdownDate;if(s.countdownDate){const today=new Date(),parts=s.countdownDate.split('-').map(Number);const targetDate=Date.UTC(parts[0],parts[1]-1,parts[2]),todayDate=Date.UTC(today.getFullYear(),today.getMonth(),today.getDate()),days=Math.round((targetDate-todayDate)/86400000);$('countdown-name').textContent=s.countdownTitle;$('countdown-days').textContent=Math.abs(days);$('countdown-label').textContent=days>0?'天后到来':days<0?'天前已到来':'就是今天';}}
+  else if(m.type==='local-state'){const s=m.state;utilities(s);taskRows(s);countdown(s.countdownTitle??'',s.countdownDate??'');}
   else if(m.type==='page'){
    busy=false;$('more').disabled=false;page('files');if(m.error){$('status').textContent=m.error;return;}path=m.path;$('path').textContent=path||'此电脑 · 常用位置与驱动器';$('path').title=path||'此电脑';$('filter').disabled=!path;$('copy').disabled=!path;$('up').disabled=!path;$('back').disabled=!m.canBack;
    if(!m.append)$('list').replaceChildren();for(const entry of m.entries){const button=document.createElement('button');button.className='entry';button.innerHTML=(entry.directory?folder:file)+'<span><b></b><small></small></span><em></em>';button.querySelector('b').textContent=entry.name;button.querySelector('small').textContent=entry.directory?'文件夹':size(entry.size)+' · '+entry.modified;button.querySelector('em').textContent=entry.directory?'›':'↗';button.title=entry.path;button.onclick=()=>{if(!busy){clearTimeout(filterTimer);if(entry.directory)$('filter').value='';action('open',entry.path);}};$('list').append(button);}

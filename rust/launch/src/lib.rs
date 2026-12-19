@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod update_policy;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -293,7 +294,14 @@ fn offered(
     state: &State,
     active: &Release,
 ) -> Result<Option<Release>> {
-    let path = root.join("offered.json");
+    // When network updates are off, only the offer written by an explicitly run
+    // Desktop installer may be tried. Old generic offers have no consent provenance.
+    let filename = if product == Product::Desktop && !update_policy::automatic(root, product)? {
+        "installer-offered.json"
+    } else {
+        "offered.json"
+    };
+    let path = root.join(filename);
     if !path.try_exists()? {
         return Ok(None);
     }

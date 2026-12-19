@@ -2,9 +2,9 @@ use std::{
     fs,
     path::{Path, Prefix},
     ptr::null,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::mpsc,
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Instant, SystemTime},
 };
 
 use windows::{
@@ -149,7 +149,7 @@ pub fn load(monitor: Monitor) -> Result<Wallpaper> {
         .ok_or_else(|| "Initial wallpaper sample is missing".into())
 }
 
-pub(crate) fn neutral(_monitor: Monitor) -> Wallpaper {
+pub(crate) fn neutral() -> Wallpaper {
     solid_color(
         unsafe { GetSysColor(COLOR_DESKTOP) },
         "Windows desktop background fallback",
@@ -401,67 +401,29 @@ fn decode(
     }
 }
 
-type Update = std::result::Result<Option<(Signature, Wallpaper)>, String>;
-
 #[derive(Default)]
-pub struct Refresh {
-    current: Option<Signature>,
-    pending: Option<Receiver<Update>>,
-    due: Option<Instant>,
-    last_error: Option<String>,
-    requested: bool,
-}
+pub struct Refresh(crate::backdrop_refresh::Sampler<Signature, Wallpaper>);
 
 impl Refresh {
     pub fn request(&mut self) {
-        self.requested = true;
+        self.0.request();
     }
 
-    pub fn poll(&mut self, monitor: Monitor, now: Instant) -> Option<Wallpaper> {
-        let interval = Duration::from_secs(2);
-        if let Some(receiver) = &self.pending {
-            let result = match receiver.try_recv() {
-                Ok(value) => value,
-                Err(TryRecvError::Empty) => return None,
-                Err(TryRecvError::Disconnected) => {
-                    Err("Wallpaper refresh closed without a sample".into())
-                }
-            };
-            self.pending = None;
-            self.due = Some(now + interval);
-            match result {
-                Ok(sample) => {
-                    self.last_error = None;
-                    return sample.map(|(signature, wallpaper)| {
-                        self.current = Some(signature);
-                        wallpaper
-                    });
-                }
-                Err(error) => {
-                    if self.last_error.as_deref() != Some(&error) {
-                        eprintln!("Wallpaper refresh · keeping previous screen sample · {error}");
-                    }
-                    self.last_error = Some(error);
-                }
-            }
-        }
-        let due = *self.due.get_or_insert(now + interval);
-        if self.requested || now >= due {
-            self.due = Some(now + interval);
-            let known = (!self.requested).then(|| self.current.clone()).flatten();
+    pub fn upload_failed(&mut self) {
+        self.0.invalidate_key();
+    }
+
+    pub fn poll(&mut self, monitor: Monitor, now: Instant) -> Option<crate::backdrop_refresh::Update<Wallpaper>> {
+        self.0.poll(now, |known| {
             let (send, receive) = mpsc::sync_channel(1);
-            let started = thread::Builder::new()
+            thread::Builder::new()
                 .name("PrismGlass wallpaper refresh".into())
                 .spawn(move || {
                     let update = refresh_source(monitor, known.as_ref());
                     let _ = send.send(update.map_err(|error| error.to_string()));
-                });
-            if started.is_ok() {
-                self.pending = Some(receive);
-                self.requested = false;
-            }
-        }
-        None
+                })?;
+            Ok(receive)
+        })
     }
 }
 

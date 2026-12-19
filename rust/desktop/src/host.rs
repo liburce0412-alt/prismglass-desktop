@@ -93,6 +93,7 @@ use crate::{
 
 const LAYER_CLASS: PCWSTR = w!("PrismGlassRustDesktopLayer");
 const STILL_CLASS: PCWSTR = w!("PrismGlassRustStaticMask");
+use prismglass_shelf::{TOP_SURFACE, reserve_top_surface_at};
 const FOCUS: u32 = WM_APP + 22;
 const TIMER: usize = 1;
 const INPUT_WAKE_MS: u32 = 1;
@@ -191,6 +192,12 @@ unsafe extern "system" fn wnd_proc(
                     }
                     _ => return DefWindowProcW(hwnd, message, wparam, lparam),
                 }
+            }
+            WM_NCDESTROY => {
+                if !GetPropW(hwnd, TOP_SURFACE).is_invalid() {
+                    let _ = RemovePropW(hwnd, TOP_SURFACE);
+                }
+                return DefWindowProcW(hwnd, message, wparam, lparam);
             }
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
@@ -711,6 +718,21 @@ fn displays() -> Result<Vec<Display>> {
     Ok(found)
 }
 
+/// No images, paths, hardware identifiers or window titles. This switch changes
+/// logging only; it cannot enable live capture or alter display selection.
+fn trace_backdrop(stage: &'static str, source: &'static str, rect: RECT, dpi: u32, raster: Option<[u32; 2]>) {
+    use std::sync::OnceLock;
+    static CLOCK: OnceLock<Option<Instant>> = OnceLock::new();
+    if let Some(started) = CLOCK.get_or_init(|| {
+        (std::env::var_os("PRISMGLASS_TRACE_BACKDROP").as_deref() == Some(std::ffi::OsStr::new("1")))
+            .then(Instant::now)
+    }) {
+        let [w, h] = raster.unwrap_or_default();
+        println!("PRISMGLASS_BACKDROP t_ms={} stage={stage} source={source:?} rect_px=[{},{},{},{}] dpi={dpi} texture_px=[{w},{h}]",
+            started.elapsed().as_millis(), rect.left, rect.top, rect.right, rect.bottom);
+    }
+}
+
 struct Cover {
     presentation: MaskPresentation,
     bounds: RECT,
@@ -902,21 +924,32 @@ impl Cover {
             times.push(Instant::now());
         }
     }
-    fn wallpaper_ready(&mut self, graphics: &Graphics) -> Result<bool> {
+    fn wallpaper_ready(&mut self, graphics: &Graphics, dpi: u32) -> Result<bool> {
         let Some(pending) = self.pending.as_ref() else {
             return Ok(true);
         };
         match pending.try_recv() {
             Ok(Ok(sample)) => {
                 let origin = sample.origin;
-                self.wallpaper = Some(graphics.upload_wallpaper(sample)?);
-                println!("Display wallpaper ready · {origin}");
+                let raster = [sample.width, sample.height];
+                match graphics.upload_wallpaper(sample) {
+                    Ok(texture) => {
+                        self.wallpaper = Some(texture);
+                        trace_backdrop("startup-ready", origin, self.bounds, dpi, Some(raster));
+                        println!("Display wallpaper ready · {origin}");
+                    }
+                    Err(error) => eprintln!("Clean display fallback · wallpaper upload failed · {error}"),
+                }
             }
             Err(mpsc::TryRecvError::Empty) if self.started.elapsed() < Duration::from_secs(2) => {
                 return Ok(false);
             }
             Ok(Err(error)) => eprintln!("Clean display fallback · {error}"),
-            _ => eprintln!("Clean display fallback · wallpaper preparation timed out"),
+            Err(mpsc::TryRecvError::Disconnected) => eprintln!("Clean display fallback · wallpaper worker disconnected"),
+            Err(mpsc::TryRecvError::Empty) => eprintln!("Clean display fallback · wallpaper preparation timed out"),
+        }
+        if self.wallpaper.is_none() {
+            trace_backdrop("startup-fallback", "Windows desktop color", self.bounds, dpi, Some([1, 1]));
         }
         self.pending = None;
         Ok(true)
@@ -995,6 +1028,12 @@ impl DockMediaText {
     }
 }
 
+enum DockSave<'a> {
+    Keep,
+    Write,
+    Guarded(&'a mut crate::settings_file::FileEdit),
+}
+
 struct Screen {
     display: Display,
     top_position: sidebars::Placement,
@@ -1006,6 +1045,7 @@ struct Screen {
     wallpaper_refresh: wallpaper::Refresh,
     wallpaper_identity: Option<WallpaperIdentity>,
     wallpaper_probe_due: Option<Instant>,
+    wallpaper_capture_allowed: bool,
     wallpaper_pending: Option<WallpaperSnapshot>,
     wallpaper_snapshot: Option<WallpaperTexture>,
     glass_dynamic: Option<LiveTexture>,
@@ -1064,6 +1104,14 @@ impl Screen {
         let dpi = display
             .fixture_dpi
             .unwrap_or_else(|| unsafe { GetDpiForWindow(cover.hwnd()) }.max(96));
+        let initial = if cover.wallpaper.is_some() {
+            "explicit sidebar fixture"
+        } else if host.fixture_wallpaper {
+            "explicit theme fixture"
+        } else {
+            "Windows desktop color"
+        };
+        trace_backdrop("startup", initial, display.bounds, dpi, None);
         let settings = DockSettings::load(&host.data_root, &display.id).unwrap_or_else(|error| {
             eprintln!("Cannot read display's Dock settings · {error}");
             DockSettings::default()
@@ -1111,6 +1159,8 @@ impl Screen {
         let (mode, region) = panel_motion.geometry(canvas.width(), canvas.height(), scale);
         let panel = host.island.panel(mode, region, scale, now);
         set_panel_region(top_bar.window.0, panel.region, scale)?;
+        // Shelf and host share this marker, not a window title or an HWND guessed by class.
+        unsafe { SetPropW(top_bar.window.0, TOP_SURFACE, Some(HANDLE(1usize as _)))? };
         Ok(Self {
             top_position: sidebars::Placement::load(&host.data_root, &display.id, "top"),
             display,
@@ -1122,6 +1172,7 @@ impl Screen {
             wallpaper_refresh: wallpaper::Refresh::default(),
             wallpaper_identity: None,
             wallpaper_probe_due: None,
+            wallpaper_capture_allowed: false,
             wallpaper_pending: None,
             wallpaper_snapshot: None,
             glass_dynamic: None,
@@ -1275,6 +1326,7 @@ impl Screen {
         if let Some(pending) = self.wallpaper_pending.as_mut() {
             match pending.poll(gfx, now) {
                 Ok(Some(frame)) => {
+                    trace_backdrop("snapshot-ready", pending.source_label(), self.display.bounds, self.dpi, None);
                     self.wallpaper_pending = None;
                     self.wallpaper_snapshot = Some(frame.into_monitor_wallpaper());
                     self.wallpaper_generation = self.wallpaper_generation.wrapping_add(1);
@@ -1293,23 +1345,53 @@ impl Screen {
             bounds: self.display.bounds,
             virtual_bounds: self.display.virtual_bounds,
         };
-        if let Some(sample) = self.wallpaper_refresh.poll(monitor, now) {
-            match gfx.upload_wallpaper(sample) {
-                Ok(texture) => self.set_glass_wallpaper(texture),
-                Err(error) => eprintln!("Optical wallpaper upload · {error}"),
+        match self.wallpaper_refresh.poll(monitor, now) {
+            Some(crate::backdrop_refresh::Update::Apply(sample)) => {
+                let source = sample.origin;
+                let raster = [sample.width, sample.height];
+                match gfx.upload_wallpaper(sample) {
+                    Ok(texture) => {
+                        self.set_glass_wallpaper(texture);
+                        trace_backdrop("static-ready", source, self.display.bounds, self.dpi, Some(raster));
+                    }
+                    Err(error) => {
+                        eprintln!("Optical wallpaper upload · using the display fallback · {error}");
+                        self.wallpaper_refresh.upload_failed();
+                        self.clear_static_texture();
+                    }
+                }
             }
+            Some(crate::backdrop_refresh::Update::Clear) => self.clear_static_texture(),
+            None => {}
+        }
+    }
+
+    fn clear_static_texture(&mut self) {
+        if self.glass_wallpaper.take().is_some() {
+            trace_backdrop("static-fallback", "Windows desktop color", self.display.bounds, self.dpi, Some([1, 1]));
+            self.wallpaper_generation = self.wallpaper_generation.wrapping_add(1);
+            self.dirty_glass();
         }
     }
 
     fn use_static_wallpaper(&mut self) {
         self.wallpaper_pending = None;
         if self.wallpaper_snapshot.take().is_some() {
+            trace_backdrop("snapshot-released", "static layer restored", self.display.bounds, self.dpi, None);
             self.wallpaper_generation = self.wallpaper_generation.wrapping_add(1);
             self.dirty_glass();
         }
     }
 
-    fn request_wallpaper(&mut self, gfx: &Graphics, now: Instant, internal_only: bool, force: bool) {
+    fn request_wallpaper(&mut self, gfx: &Graphics, now: Instant, internal_only: bool, allow_capture: bool, force: bool) {
+        if self.wallpaper_capture_allowed != allow_capture {
+            // Drop any outstanding WGC session and cached frame before polling or
+            // honoring the probe interval, including immediately after opting out.
+            self.use_static_wallpaper();
+            self.wallpaper_identity = None;
+            self.wallpaper_probe_due = None;
+            self.wallpaper_capture_allowed = allow_capture;
+        }
         if !force && self.wallpaper_probe_due.is_some_and(|due| now < due) {
             return;
         }
@@ -1319,7 +1401,7 @@ impl Screen {
         }
         let area = self.display.bounds;
         let identity = if on_input_desktop() {
-            wallpaper_snapshot_identity(area, internal_only)
+            wallpaper_snapshot_identity(area, internal_only, allow_capture)
         } else {
             None
         };
@@ -1460,7 +1542,7 @@ impl Screen {
         // A sleeping player must not hold up the desktop handoff.
         let waiting_for_player = self.wallpaper_pending.is_some()
             && cover.started.elapsed() < Duration::from_millis(180);
-        if !cover.ready && cover.wallpaper_ready(gfx)? && !waiting_for_player {
+        if !cover.ready && cover.wallpaper_ready(gfx, self.dpi)? && !waiting_for_player {
             let elapsed = cover.started.elapsed().as_secs_f32();
             cover.startup.advance(Stage::Wallpaper, elapsed);
             if let Some(wallpaper) = &cover.wallpaper {
@@ -1470,7 +1552,9 @@ impl Screen {
                 self.draw_dock(gfx, theme, true)?;
                 self.dock.show()?;
             }
-            if self.settings.top_bar {
+            self.position_top()?;
+            let top_ready = self.settings.top_bar && self.shelf_clears(self.panel.region);
+            if top_ready {
                 self.draw_top_bar(gfx, theme, visual, 0, true)?;
                 self.top_bar.show()?;
             }
@@ -1489,21 +1573,21 @@ impl Screen {
                 Instant::now(),
             )?;
             if !unsafe {
-                (!self.settings.top_bar || IsWindowVisible(self.top_bar.window.0).as_bool())
+                (!top_ready || IsWindowVisible(self.top_bar.window.0).as_bool())
                     && (!self.settings.enabled || IsWindowVisible(self.dock.window.0).as_bool())
             } {
                 return Err("Dock and clock did not become visible under the startup mask".into());
             }
             cover.show()?;
             self.dock_visible = self.settings.enabled;
-            self.top_bar_visible = self.settings.top_bar;
+            self.top_bar_visible = top_ready;
             cover
                 .startup
                 .advance(Stage::Surfaces, cover.started.elapsed().as_secs_f32());
             if self.settings.enabled {
                 gfx.acknowledge(&self.dock.surface)?;
             }
-            if self.settings.top_bar {
+            if top_ready {
                 gfx.acknowledge(&self.top_bar.surface)?;
             }
             for rail in &self.rails {
@@ -1619,6 +1703,24 @@ impl Screen {
         }
     }
 
+    fn shelf_clears(&self, region: Rect) -> bool {
+        self.shelf_clears_at(region, 0, 0)
+    }
+
+    fn shelf_clears_at(&self, region: Rect, dx: i32, dy: i32) -> bool {
+        let visible = pixels(region);
+        let x = self.top_bar.bounds.left.saturating_add(dx);
+        let y = self.top_bar.bounds.top.saturating_add(dy);
+        // Keep the exclusive right and bottom in sync with CreateRoundRectRgn.
+        let at = RECT {
+            left: x.saturating_add(visible.left),
+            top: y.saturating_add(visible.top),
+            right: x.saturating_add(visible.right).saturating_add(1),
+            bottom: y.saturating_add(visible.bottom).saturating_add(1),
+        };
+        reserve_top_surface_at(self.top_bar.window.0, at).is_ok()
+    }
+
     fn update_panel(
         &mut self,
         island: &Island,
@@ -1648,6 +1750,11 @@ impl Screen {
         }
         if next != self.panel {
             if pixels(next.region) != pixels(self.panel.region) {
+                if self.top_bar_visible && !self.shelf_clears(next.region) {
+                    // Leave both the painted and clickable regions unchanged. Retry on the
+                    // next frame rather than expanding over a busy screenshot toolbar.
+                    return Ok(true);
+                }
                 set_panel_region(self.top_bar.window.0, next.region, scale)?;
             }
             self.panel = next;
@@ -1744,6 +1851,8 @@ impl Screen {
         };
         let top_bar_visible =
             self.panel_forced || (self.settings.top_bar && (self.top_position.dragging() || !self.settings.top_auto_hide || !overlap(top_bar_bounds)));
+        let top_bar_visible = top_bar_visible
+            && (self.top_bar_visible || self.shelf_clears(self.panel.region));
         let local_x = cursor.0 - f64::from(self.top_bar.bounds.left);
         let local_y = cursor.1 - f64::from(self.top_bar.bounds.top);
         let status_hover = top_bar_visible
@@ -2138,6 +2247,16 @@ impl Host<'_> {
         }
         Ok(())
     }
+    fn backdrop_screen(&self, bounds: RECT) -> Option<usize> {
+        crate::backdrop_layout::source_monitor(
+            [bounds.left, bounds.top, bounds.right, bounds.bottom],
+            self.screens.iter().map(|screen| {
+                let area = screen.display.bounds;
+                [area.left, area.top, area.right, area.bottom]
+            }),
+        )
+    }
+
     fn refresh_settings_glass(&mut self, now: Instant) -> Result<()> {
         let Some(prefs) = self.tools.preferences_hero() else {
             return Ok(());
@@ -2149,11 +2268,8 @@ impl Host<'_> {
         if now < self.hero_next {
             return Ok(());
         }
-        let center = POINT {
-            x: bounds.left + (bounds.right - bounds.left) / 2,
-            y: bounds.top + (bounds.bottom - bounds.top) / 2,
-        };
-        let Some(index) = self.at(center) else {
+        let Some(index) = self.backdrop_screen(bounds) else {
+            self.hero_key = None;
             return Ok(());
         };
         let screen = &self.screens[index];
@@ -2174,13 +2290,7 @@ impl Host<'_> {
     }
 
     fn refresh_tool_glass(&self, now: Instant) -> Option<Instant> {
-        let screen_for = |area: RECT| {
-            let midpoint = POINT {
-                x: area.left + (area.right - area.left) / 2,
-                y: area.top + (area.bottom - area.top) / 2,
-            };
-            self.at(midpoint).map(|index| &self.screens[index])
-        };
+        let screen_for = |area: RECT| self.backdrop_screen(area).map(|index| &self.screens[index]);
         if let Some(center) = self.tools.app_center_surface()
             && let Some(area) = center.backdrop_bounds()
             && let Some(screen) = screen_for(area)
@@ -2230,13 +2340,16 @@ impl Host<'_> {
         let graphics = self.graphics.clone();
         let monitors = self.screens.iter().map(|screen| {
             let bounds = screen.display.bounds;
-            (to_rect(bounds), screen.window_glass(bounds, self.theme).snapshot())
+            ([bounds.left, bounds.top, bounds.right, bounds.bottom],
+                screen.window_glass(bounds, self.theme).snapshot())
         }).collect::<Vec<_>>();
         dock_settings_ui::dialog_backdrops(move |area| {
             let (w, h) = size(area);
-            let x = area.left as f64 + f64::from(w) * 0.5;
-            let y = area.top as f64 + f64::from(h) * 0.5;
-            let (_, snapshot) = monitors.iter().find(|(r, _)| r.contains(x, y))?;
+            let index = crate::backdrop_layout::source_monitor(
+                [area.left, area.top, area.right, area.bottom],
+                monitors.iter().map(|(r, _)| *r),
+            )?;
+            let (_, snapshot) = &monitors[index];
             let frame = snapshot.frame([area.left as f32, area.top as f32]);
             let image = Screen::render_panel(&graphics, area, frame, 0., 0.)?;
             crate::app_center::GlassBackdrop::new(w as i32, h as i32, &image)
@@ -2525,7 +2638,7 @@ impl Host<'_> {
             let side_states = self.appearance.sides(&screen.display.id);
             if self.display_awake && !self.fixture_wallpaper && screen.display.fixture_dpi.is_none() {
                 if self.verification == Verification::None {
-                    screen.request_wallpaper(&self.graphics, now, self.internal_only, false);
+                    screen.request_wallpaper(&self.graphics, now, self.internal_only, self.appearance.live && !self.reduced, false);
                 }
                 if !starting || screen.wallpaper_pending.is_some() {
                     screen.refresh_wallpaper(&self.graphics, now);
@@ -2572,6 +2685,9 @@ impl Host<'_> {
                         now,
                     )?
             };
+            if self.screens[index].take_calendar_fallback() {
+                self.show_calendar_card()?;
+            }
             if let Some(mut transition) = self.screens[index].dock_transition.take() {
                 match transition.advance(now) {
                     Ok(true) => {
@@ -2968,6 +3084,9 @@ impl Host<'_> {
             return Err("Workbench did not use the selected display's full work area".into());
         }
         let hwnd = screen.top_bar.window.0;
+        if unsafe { GetPropW(hwnd, TOP_SURFACE) }.is_invalid() {
+            return Err("Visible workbench is not marked for screenshot shelf avoidance".into());
+        }
         let point = |action| -> Result<POINT> {
             let rect = layout
                 .buttons
@@ -3843,7 +3962,8 @@ impl Host<'_> {
                     self.apply_calculator(key)?;
                 }
             }
-            502..=506 | 508 | 510 | 512..=513 => {
+            513 => self.open_calendar(index)?,
+            502..=506 | 508 | 510 | 512 => {
                 use prismglass_widgets::WidgetKind::*;
                 let kind = match command {
                     502 => Battery,
@@ -3853,8 +3973,7 @@ impl Host<'_> {
                     506 => Hourglass,
                     508 => Folders,
                     510 => System,
-                    512 => Moon,
-                    _ => Calendar,
+                    _ => Moon,
                 };
                 self.tools.show_widget(
                     self.owner.0,
@@ -4100,7 +4219,7 @@ impl Host<'_> {
                 }
                 let now = Instant::now();
                 if self.signaled && self.verification == Verification::None {
-                    screen.request_wallpaper(&self.graphics, now, self.internal_only, true);
+                    screen.request_wallpaper(&self.graphics, now, self.internal_only, self.appearance.live && !self.reduced, true);
                 } else {
                     screen.wallpaper_refresh.request();
                 }
@@ -4133,6 +4252,10 @@ impl Host<'_> {
     }
 
     fn update_dock(&mut self, index: usize, settings: DockSettings) -> Result<()> {
+        self.update_dock_with(index, settings, DockSave::Write)
+    }
+
+    fn update_dock_with(&mut self, index: usize, settings: DockSettings, save: DockSave<'_>) -> Result<()> {
         let screen = &self.screens[index];
         if self.screens[index].cover.is_some() {
             return Ok(());
@@ -4146,7 +4269,7 @@ impl Host<'_> {
             screen.view.foreground(),
             self.recycle_has_items,
         );
-        self.replace_dock(index, settings, view, true)
+        self.replace_dock(index, settings, view, save)
     }
 
     fn refresh_dock_apps(&mut self, now: Instant, foreground: HWND) -> Result<()> {
@@ -4207,7 +4330,7 @@ impl Host<'_> {
                     continue;
                 }
                 let settings = screen.settings.clone();
-                self.replace_dock(index, settings, view, false)?;
+                self.replace_dock(index, settings, view, DockSave::Keep)?;
             } else {
                 let changed = !screen.view.same_entries(&view);
                 view.reposition(screen.pointer, screen.wave, None);
@@ -4227,7 +4350,7 @@ impl Host<'_> {
         index: usize,
         settings: DockSettings,
         view: DesktopFrame,
-        save: bool,
+        save: DockSave<'_>,
     ) -> Result<()> {
         let screen = &self.screens[index];
         let bounds = pixels(view.layout.as_ref().ok_or("当前工作区无法停靠")?.window);
@@ -4237,10 +4360,13 @@ impl Host<'_> {
             self.graphics.draw_dock_layer(&layer.frame, &glass, &view)?;
             self.graphics.flip(&layer.surface, &layer.frame, 0)?;
         }
-        if save {
-            settings.save(&self.data_root, &screen.display.id)?;
+        let new_setting = !matches!(save, DockSave::Keep);
+        match save {
+            DockSave::Keep => {}
+            DockSave::Write => settings.save(&self.data_root, &screen.display.id)?,
+            DockSave::Guarded(file) => file.save()?,
         }
-        let visible = settings.enabled && (save || screen.dock_visible);
+        let visible = settings.enabled && (new_setting || screen.dock_visible);
         if visible && !screen.media_in_dock() {
             layer.show()?;
         }
@@ -4402,29 +4528,7 @@ impl Host<'_> {
                 } else {
                     Theme::Sky
                 };
-                let backdrop = self.graphics.reference_wallpaper(theme)?;
-                self.appearance.set_theme(theme, &self.data_root)?;
-                self.theme = theme;
-                dock_settings_ui::set_theme(theme);
-                self.backdrop = backdrop;
-                let visual = self.island.visual(Instant::now());
-                for screen in &mut self.screens {
-                    screen.tip.take();
-                    screen.glass_reference = self.backdrop.clone();
-                    for rail in &mut screen.rails {
-                        rail.dirty = true;
-                    }
-                    screen.draw_dock(&self.graphics, self.theme, true)?;
-                    if screen.settings.top_bar {
-                        screen.draw_top_bar(&self.graphics, self.theme, &visual, 0, true)?;
-                    }
-                }
-                self.tools
-                    .sync_widgets(&self.data_root, self.theme, self.reduced)?;
-                self.tools.preferences_theme(self.theme);
-                self.hero_next = Instant::now();
-                self.refresh_settings_glass(self.hero_next)?;
-                Ok(())
+                self.apply_theme(theme, true)
             }
             _ => {
                 let targets = self.dock_targets(index, action);
@@ -4436,6 +4540,32 @@ impl Host<'_> {
                 }
             }
         }
+    }
+
+    fn apply_theme(&mut self, theme: Theme, persist: bool) -> Result<()> {
+        let backdrop = self.graphics.initial_backdrop(theme, self.fixture_wallpaper)?;
+        if persist {
+            self.appearance.set_theme(theme, &self.data_root)?;
+        }
+        self.theme = theme;
+        dock_settings_ui::set_theme(theme);
+        self.backdrop = backdrop;
+        let visual = self.island.visual(Instant::now());
+        for screen in &mut self.screens {
+            screen.tip.take();
+            screen.glass_reference = self.backdrop.clone();
+            for rail in &mut screen.rails {
+                rail.dirty = true;
+            }
+            screen.draw_dock(&self.graphics, self.theme, true)?;
+            if screen.settings.top_bar {
+                screen.draw_top_bar(&self.graphics, self.theme, &visual, 0, true)?;
+            }
+        }
+        self.tools.sync_widgets(&self.data_root, self.theme, self.reduced)?;
+        self.tools.preferences_theme(self.theme);
+        self.hero_next = Instant::now();
+        self.refresh_settings_glass(self.hero_next)
     }
 
     fn app_center(&mut self, index: usize) -> Result<()> {
@@ -4723,9 +4853,12 @@ impl Host<'_> {
                     .sync_widgets(&self.data_root, self.theme, self.reduced)
             }
             Event::WidgetRail(kind, center) => {
-                if let Some(&kind)=prismglass_widgets::WidgetKind::ALL.get(kind)
-                    && let Some(index)=self.at(center) {
-                    self.open_widget_rail(index,kind)?;
+                if let Some(&kind) = prismglass_widgets::WidgetKind::ALL.get(kind) {
+                    if let Some(index) = self.at(center) {
+                        self.open_widget_rail(index, kind)?;
+                    } else if kind == prismglass_widgets::WidgetKind::Calendar {
+                        self.show_calendar_card()?;
+                    }
                 }
                 Ok(())
             }
@@ -5265,7 +5398,7 @@ pub fn run(
     let theme = requested_theme.unwrap_or_else(|| appearance.theme());
     dock_settings_ui::set_theme(theme);
     let reduced = reduced || appearance.reduced;
-    let backdrop = graphics.reference_wallpaper(theme)?;
+    let backdrop = graphics.initial_backdrop(theme, fixture_wallpaper)?;
     let tray = if verify == Verification::None {
         Tray::new(owner.0).ok()
     } else {

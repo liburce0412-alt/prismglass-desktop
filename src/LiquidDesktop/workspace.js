@@ -21,16 +21,113 @@
  const defaults={theme:'Sky',glassStyle:'',glassOpacity:100,liveGlassBackground:false,layoutLocked:false,textScale:100,reducedMotion:false,gridColumns:6,showLabels:true,dockAutoHide:true,topAutoHide:true,leftAutoHide:true,rightAutoHide:true,autoHideWidgets:[],windowAnimations:true,stageManager:false,stageHideCovered:true,stageGroupLayout:'auto',stageSingleSize:'fit',stageMaxWidth:85,stageMaxHeight:85,dockIconSize:48,hotkey:'Ctrl+Alt+Space',manualPaused:false,pauseOnBattery:false,pauseOnPowerSaver:true,pauseOnRemote:true};
  const left={network:'电池与网络',Weather:'天气',Music:'音乐',Focus:'专注',Folders:'文件夹',System:'系统',Tools:'工具',Life:'生活与生态瓶'},right={quota:'额度',notes:'随手记',tasks:'待办',countdown:'倒计时',links:'收藏链接',calculator:'计算器'};
  let page='apps',section='appearance',settings=null,pending={},sent=null,saveTimer=0,blocked=false,glassReceive,layout,visible=true,composing=false,appsEntrancePending=true;
+ let settingsAuthority=null,pendingRevision=null,sentMeta=null,settingsRequest=0,settingsConflict=false;
+ const revisioned=()=>settingsAuthority?.settingsProtocol===1;
  let weather={query:'',request:0,busy:false,more:false,places:[],error:'',place:null,loadError:''};
  let startup={enabled:false,registered:false,systemDisabled:false,error:'',loaded:false,busy:false};
- let npu={available:false,loaded:false,busy:false,text:'',message:'',error:false};
+ let npu={available:false,loaded:false,busy:false,canceling:false,text:'',message:'',error:false};
  let updates={current:'—',latest:'',state:'idle',message:'点击检查 GitHub 上的最新正式版本。'},updateSettingPending=false;
  let photoCommand=null,photoInFlight=false;
  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
- function status(message,state=''){ if(blocked&&state!=='error')return;$('workspace-status').textContent=message;$('workspace-status').dataset.state=state;$('retry-save').hidden=!(state==='error'&&blocked);if(state==='error'&&blocked&&settings){settings={...settings,...pending};renderSettings();}syncGlassEditor(); }
+ function settingsButtons(){
+  $('retry-save').hidden=page==='apps'||!blocked;
+  $('retry-save').textContent=settingsConflict?'确认按当前版本保存':'重试保存';
+  $('discard-settings').hidden=page==='apps'||!blocked||!revisioned();
+ }
+ function status(message,state=''){ if(blocked&&state!=='error')return;$('workspace-status').textContent=message;$('workspace-status').dataset.state=state;settingsButtons();if(state==='error'&&blocked&&settings){if(!revisioned())settings={...settings,...pending};renderSettings();}syncGlassEditor(); }
  function element(tag,text,props={}){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;Object.assign(el,props);return el;}
- function sendPatch(){clearTimeout(saveTimer);if(!settings||sent||blocked||!Object.keys(pending).length)return;sent=pending;pending={};post({action:'settings',changes:sent,revision:settings.revision});status('正在保存…','saving');}
- function change(key,value){pending[key]=value;settings={...settings,[key]:value};blocked=false;status('正在保存…','saving');clearTimeout(saveTimer);saveTimer=setTimeout(sendPatch,160);applyVisual();}
+ function sendPatch(){
+  clearTimeout(saveTimer);if(!settings||sent||blocked||!Object.keys(pending).length)return;
+  const exact=revisioned(),revision=exact?pendingRevision:settings.revision;
+  const request=exact?++settingsRequest:0;
+  sent=pending;pending={};pendingRevision=null;
+  sentMeta=exact?{request,revision}:null;
+  post({action:'settings',changes:sent,revision,...(exact?{settingsRequest:request}:{})});status('正在保存…','saving');
+ }
+ function change(key,value){
+  if(revisioned()&&!Object.keys(pending).length)pendingRevision=settingsAuthority.revision;
+  pending[key]=value;settings={...settings,[key]:value};
+  if(!revisioned())blocked=false;
+  if(!blocked){status('正在保存…','saving');clearTimeout(saveTimer);saveTimer=setTimeout(sendPatch,160);}
+  applyVisual();
+ }
+ function monitorDraftRows(rows, optimistic){
+  return (rows||[]).map(row=>{
+    const edits=optimistic?.find(patch=>patch.id===row.id)?.edits||{};
+    return {...row,...Object.fromEntries(Object.entries(edits).map(([key,change])=>[key,change.to]))};
+  });
+ }
+ function mergeRejectedMonitors(first,last){
+  const monitors=new Map();
+  for(const row of [...(first||[]),...(last||[])]){
+    if(!row.edits)continue;
+    const previous=monitors.get(row.id)?.edits||{},edits={...previous};
+    for(const [key,updated] of Object.entries(row.edits)){
+      const from=previous[key]?.from??updated.from;
+      if(from===updated.to)delete edits[key];else edits[key]={from,to:updated.to};
+    }
+    monitors.set(row.id,{id:row.id,edits});
+  }
+  return [...monitors.values()];
+ }
+ function resolveSettings(next){
+  if(next.settingsProtocol===1){
+    if(!Number.isSafeInteger(next.revision)||next.revision<=0)return;
+    if(revisioned()&&next.revision<settingsAuthority.revision)return;
+  }else if(revisioned())return;
+  settingsAuthority=next;
+  if(next.photoBusy===false)photoInFlight=false;
+  const overlay=revisioned()?sent:Object.fromEntries(Object.entries(sent||{}).filter(([key])=>['glassStyle','glassOverrides','glassPresets'].includes(key)));
+  settings={...next,...overlay,...pending};
+  if(revisioned()&&(sent?.monitors||pending.monitors))settings.monitors=monitorDraftRows(monitorDraftRows(next.monitors,sent?.monitors),pending.monitors);
+  applyVisual();if(page==='settings')renderSettings();
+  if(next.error)status(next.error,'error');
+ }
+ function handleSettingsReply(m){
+  if(!revisioned())return false;
+  if(!sentMeta||m.settingsRequest!==sentMeta.request)return true;
+  if(m.type==='saved'&&m.revision===settingsAuthority.revision){
+    // Only an acknowledgement for our write may advance edits queued behind it.
+    if(pendingRevision===sentMeta.revision)pendingRevision=m.revision;
+    sent=null;sentMeta=null;blocked=false;settingsConflict=false;
+    resolveSettings(settingsAuthority);status(m.message||'已保存');sendPatch();flushPhotoCommand();
+  }else{
+    const base=pendingRevision??sentMeta.revision;
+    const rejectedMonitors=sent.monitors&&pending.monitors?mergeRejectedMonitors(sent.monitors,pending.monitors):null;
+    pending={...sent,...pending,...(rejectedMonitors?{monitors:rejectedMonitors}:{})};pendingRevision=base;
+    sent=null;sentMeta=null;photoCommand=null;blocked=true;
+    settingsConflict=m.conflict===true||m.type==='saved'||base!==settingsAuthority.revision;
+    resolveSettings(settingsAuthority);
+    status(m.message||(settingsConflict?'设置已在其他入口更新，请检查后再保存；编辑仍保留。':'未能保存，编辑仍保留。'),'error');
+  }
+  return true;
+ }
+ function retrySettings(){
+  if(!blocked)return;
+  if(revisioned()){
+    if(settingsConflict&&pending.monitors){
+      const checked=[];
+      for(const patch of pending.monitors.filter(row=>row.edits&&Object.keys(row.edits).length)){
+        const target=settingsAuthority.monitors?.find(row=>row.id===patch.id&&row.editable!==false);
+        if(!target){status('有显示器已不可编辑；原更改仍保留，可放弃后重新选择。','error');return;}
+        const edits={};
+        for(const [key,edit] of Object.entries(patch.edits)){
+          if(target[key]===undefined){status('显示器字段无法核对，未保存。','error');return;}
+          if(target[key]!==edit.to)edits[key]={from:target[key],to:edit.to};
+        }
+        checked.push({id:patch.id,edits});
+      }
+      pending.monitors=checked;
+    }
+    pendingRevision=settingsAuthority.revision;
+  }
+  blocked=false;settingsConflict=false;sendPatch();
+ }
+ function discardSettings(){
+  if(!revisioned()||!blocked)return;
+  clearTimeout(saveTimer);pending={};pendingRevision=null;blocked=false;settingsConflict=false;
+  resolveSettings(settingsAuthority);status('已恢复当前保存的设置');
+ }
  function flushPhotoCommand(){if(!photoCommand||sent||blocked||Object.keys(pending).length||settings?.photoBusy)return;if(!visible||page!=='settings'||section!=='components'){photoCommand=null;return;}const command=photoCommand;photoCommand=null;photoInFlight=true;renderSettings();post(command);}
  function managePhoto(command,id){if(!settings||settings.photoBusy||photoInFlight||photoCommand)return;if(blocked){status('请先重试保存设置，再管理照片','error');return;}photoCommand={action:'photos',command};if(id)photoCommand.id=id;sendPatch();flushPhotoCommand();if(page==='settings'&&section==='components')renderSettings();}
  function photoControls(){
@@ -60,7 +157,7 @@
  function heading(text){$('settings-fields').append(element('h2',text,{className:'setting-section-title'}));}
  function updateLayoutLock(){const button=$('layout-lock');if(!button||!settings)return;button.textContent=settings.layoutLocked?'解锁布局':'锁定布局';button.setAttribute('aria-pressed',String(!!settings.layoutLocked));button.title=settings.layoutLocked?'布局已锁定，点击允许拖动位置':'锁定小组件、组件栏与台前调度的位置';}
  let editorSync=0;
- function syncGlassEditor(){if(editorSync)return;editorSync=requestAnimationFrame(()=>{editorSync=0;const frame=$('glass-editor');if(!frame||!settings)return;frame.contentWindow?.postMessage({type:'glass-editor-state',active:visible&&page==='settings'&&section==='glass',settings:{wallpaperVersion:layout?.wallpaper??0,wallpaperFile:layout?.wallpaperFile||'wallpaper.png',glassStyle:settings.glassStyle||'',glassOverrides:settings.glassOverrides||{},glassPresets:settings.glassPresets||[],glassOpacity:settings.glassOpacity,liveGlassBackground:!!settings.liveGlassBackground},status:{state:$('workspace-status').dataset.state,message:$('workspace-status').textContent}},location.origin);});}
+ function syncGlassEditor(){if(editorSync)return;editorSync=requestAnimationFrame(()=>{editorSync=0;const frame=$('glass-editor');if(!frame||!settings)return;frame.contentWindow?.postMessage({type:'glass-editor-state',active:visible&&page==='settings'&&section==='glass',motionPaused:!!(layout?.paused||settings.manualPaused||settings.reducedMotion),settings:{wallpaperVersion:layout?.wallpaper??0,wallpaperFile:layout?.wallpaperFile||'wallpaper.png',glassStyle:settings.glassStyle||'',glassOverrides:settings.glassOverrides||{},glassPresets:settings.glassPresets||[],glassOpacity:settings.glassOpacity,liveGlassBackground:!!settings.liveGlassBackground},status:{state:$('workspace-status').dataset.state,message:$('workspace-status').textContent}},location.origin);});}
  function validParameters(value){if(!value||typeof value!=='object'||Array.isArray(value))return false;const ranges=window.PrismGlassMaterials?.ranges;if(!ranges)return false;return Object.entries(value).every(([key,number])=>ranges[key]&&typeof number==='number'&&Number.isFinite(number)&&number>=ranges[key].min&&number<=ranges[key].max);}
  function validOverrides(value){return value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length<=10&&Object.entries(value).every(([key,parameters])=>/^[A-J]$/.test(key)&&validParameters(parameters));}
  function validPresets(value){if(!Array.isArray(value)||value.length>64)return false;const ids=new Set();return value.every(p=>p&&typeof p==='object'&&/^user-[a-f0-9]{32}$/.test(p.id)&&!ids.has(p.id)&&ids.add(p.id)&&typeof p.name==='string'&&p.name===p.name.trim()&&p.name.length>0&&p.name.length<=48&&!/[\u0000-\u001f\u007f]/.test(p.name)&&/^[A-J]$/.test(p.baseStyle)&&validParameters(p.parameters));}
@@ -94,11 +191,11 @@
   const download=element('button','打开官方发布页下载 ↗',{id:'updates-open',type:'button',hidden:true});download.addEventListener('click',()=>post({action:'updates-open'}));row('获取更新','自动更新开启时，检查到新版后开始下载。',check);$('settings-fields').append(download);
   updateControlsStatus();
  }
- function npuUpdate(){if(!$('npu-capture'))return;$('npu-capture').disabled=!npu.available||npu.busy;$('npu-capture').textContent=npu.busy?'正在识别…':'提取当前屏幕文字';$('npu-copy').disabled=!npu.text||npu.busy;$('npu-clear').disabled=!npu.text&&!npu.busy;$('npu-result').value=npu.text;$('npu-status').textContent=npu.message||'识别结果只保留在当前窗口。';$('npu-status').dataset.error=String(npu.error);}
+ function npuUpdate(){if(!$('npu-capture'))return;$('npu-capture').disabled=!npu.available||npu.busy;$('npu-capture').textContent=npu.busy?'正在识别…':'提取当前屏幕文字';$('npu-copy').disabled=!npu.text||npu.busy;$('npu-clear').disabled=npu.canceling||!npu.text&&!npu.busy;$('npu-clear').textContent=npu.busy?'取消识别':'清除';$('npu-result').value=npu.text;$('npu-status').textContent=npu.message||'识别结果只保留在当前窗口。';$('npu-status').dataset.error=String(npu.error);}
  function npuControls(){
   note('提取设置窗口所在屏幕的文字。点击后窗口会短暂隐藏；画面仅在本机处理，不保存截图。识别可能有误，请核对后复制。');
   const actions=element('div',undefined,{className:'companion-actions'}),capture=element('button','提取当前屏幕文字',{id:'npu-capture',type:'button'}),copy=element('button','复制文字',{id:'npu-copy',type:'button'}),clear=element('button','清除',{id:'npu-clear',type:'button'});
-  capture.addEventListener('click',()=>{if(npu.busy||!npu.available)return;npu={...npu,busy:true,text:'',message:'正在识别…',error:false};npuUpdate();post({action:'npu-capture'});});copy.addEventListener('click',()=>post({action:'npu-copy'}));clear.addEventListener('click',()=>{npu={...npu,busy:false,text:'',message:'已清除',error:false};npuUpdate();post({action:'npu-clear'});});actions.append(capture,copy,clear);
+  capture.addEventListener('click',()=>{if(npu.busy||!npu.available)return;npu={...npu,busy:true,text:'',message:'正在识别…',error:false};npuUpdate();post({action:'npu-capture'});});copy.addEventListener('click',()=>post({action:'npu-copy'}));clear.addEventListener('click',()=>{npu={...npu,canceling:npu.busy,text:'',message:npu.busy?'正在取消…':'已清除',error:false};npuUpdate();post({action:'npu-clear'});});actions.append(capture,copy,clear);
   const message=element('p','',{id:'npu-status',className:'life-note'});message.setAttribute('role','status');const result=element('textarea',undefined,{id:'npu-result',readOnly:true,rows:10,placeholder:'识别出的文字会显示在这里'});result.setAttribute('aria-label','提取的屏幕文字');$('settings-fields').append(actions,message,result);npuUpdate();if(!npu.loaded)post({action:'npu-read'});
  }
  function startupControlsUpdate(){const input=$('login-startup');if(!input)return;input.checked=!!startup.enabled;input.disabled=!startup.loaded||startup.busy||!!startup.error;const message=$('startup-status');message.textContent=startup.error||(startup.busy?'正在保存…':startup.systemDisabled?'Windows 已禁用这个启动项，请在 Windows 启动应用中开启。':startup.enabled?'已开启，下次登录 Windows 时生效。':'已关闭，默认不会随 Windows 启动。');}
@@ -132,9 +229,27 @@
   results.hidden=!matches.length;$('settings-search-status').textContent=matches.length?'找到 '+matches.length+' 个设置页面':'没有找到相关设置，试试“动画”“玻璃”或“快捷键”。';
  }
  function visibility(key,names){const orderKey=key==='hiddenCards'?'cardOrder':'leftCardOrder',order=[...new Set([...(settings[orderKey]||[]),...Object.keys(names)])].filter(id=>names[id]);for(const [at,id] of order.entries()){const input=element('input',undefined,{type:'checkbox',checked:!(settings[key]||[]).includes(id)});input.dataset.visibility=id;input.setAttribute('aria-label','显示'+names[id]);input.addEventListener('change',()=>{const hidden=new Set(settings[key]||[]);input.checked?hidden.delete(id):hidden.add(id);change(key,[...hidden]);});const controls=element('div',undefined,{className:'component-order'});for(const delta of [-1,1]){const button=element('button',delta<0?'↑':'↓',{disabled:at+delta<0||at+delta>=order.length,type:'button'});button.setAttribute('aria-label',(delta<0?'上移':'下移')+names[id]);button.addEventListener('click',()=>{const next=order.slice();[next[at],next[at+delta]]=[next[at+delta],next[at]];change(orderKey,next);renderSettings();});controls.append(button);}controls.append(input);row(names[id],'',controls);}}
+ function changeMonitor(id,key,value){
+  if(!window.PrismDesktop){change('monitors',settings.monitors.map(row=>row.id===id?{...row,[key]:value}:row));return;}
+  // The web page is also shipped with 2.0.1's C# host. Only the Rust host
+  // receives a per-field change with an explicit previous value.
+  const list=settings.monitors.map(row=>{
+   const orig=pending.monitors?.find(saved=>saved.id===row.id);
+   const edits={...(orig?.edits||{})};
+   const next={...row};delete next.edits;
+   if(row.id===id){
+    const from=edits[key]?.from??row[key];
+    if(from===value)delete edits[key];else edits[key]={from,to:value};
+    next[key]=value;
+   }
+   if(Object.keys(edits).length)next.edits=edits;
+   return next;
+  });
+  change('monitors',list);
+ }
  function monitorControls(){for(const monitor of settings.monitors||[]){const card=element('section',undefined,{className:'monitor-card'});card.dataset.connected=String(monitor.connected!==false);card.append(element('h3',(monitor.name||monitor.id)+(monitor.primary?' · 主屏幕':'')),element('small',monitor.connected===false?'已断开 · 保留配置，重新连接后恢复':'已连接'));
-   const options=element('div',undefined,{className:'monitor-options'});for(const [key,name] of Object.entries({enabled:'启用',top:'顶栏',left:'左侧组件',right:'右侧组件',dock:'Dock'})){const label=element('label',name),input=element('input',undefined,{type:'checkbox',checked:monitor[key]!==false});input.addEventListener('change',()=>change('monitors',settings.monitors.map(item=>item.id===monitor.id?{...item,[key]:input.checked}:item)));label.prepend(input);options.append(label);}
-   const offset=element('input',undefined,{type:'range',min:0,max:200,step:2,value:monitor.dockOffset??18});offset.setAttribute('aria-label','Dock 距离底边');const label=element('label','Dock 距离底边 · '+(monitor.dockOffset??18)+' px',{className:'setting-row'});offset.addEventListener('input',()=>label.firstChild.textContent='Dock 距离底边 · '+offset.value+' px');offset.addEventListener('change',()=>change('monitors',settings.monitors.map(item=>item.id===monitor.id?{...item,dockOffset:Number(offset.value)}:item)));label.append(offset);card.append(options,label);$('settings-fields').append(card);
+   const options=element('div',undefined,{className:'monitor-options'});for(const [key,name] of Object.entries({enabled:'启用',top:'顶栏',left:'左侧组件',right:'右侧组件',dock:'Dock'})){const label=element('label',name),input=element('input',undefined,{type:'checkbox',checked:monitor[key]!==false,disabled:monitor.editable===false});input.addEventListener('change',()=>changeMonitor(monitor.id,key,input.checked));label.prepend(input);options.append(label);}
+   const offset=element('input',undefined,{type:'range',min:0,max:200,step:2,value:monitor.dockOffset??18,disabled:monitor.editable===false});offset.setAttribute('aria-label','Dock 距离底边');const label=element('label','Dock 距离底边 · '+(monitor.dockOffset??18)+' px',{className:'setting-row'});offset.addEventListener('input',()=>label.firstChild.textContent='Dock 距离底边 · '+offset.value+' px');offset.addEventListener('change',()=>changeMonitor(monitor.id,'dockOffset',Number(offset.value)));label.append(offset);card.append(options,label);$('settings-fields').append(card);
   }note('每块屏幕单独保存配置，重新连接后恢复。设置可从主屏幕打开。');}
  function renderSettings(){if(!settings)return;const fields=$('settings-fields');const keepEditor=section==='glass'&&fields.dataset.section==='glass'&&!!$('glass-editor');fields.dataset.section=section;if(!keepEditor)fields.replaceChildren();$('keyboard-hint').textContent=section==='companion'?'Esc 关闭':'自动保存 · Esc 关闭';$('settings-title').textContent=pages[section][1];$('settings-subtitle').textContent=pages[section][2];$('settings-lyrics').hidden=section!=='lyrics';$('runtime-state').hidden=!['performance','dock'].includes(section);$('reset-page').hidden=['displays','welcome','weather','startup','updates','companion','npu'].includes(section);
   $('settings-search').hidden=!window.PrismDesktop&&section!=='welcome';
@@ -168,23 +283,24 @@
   if(section==='shortcuts'){const input=element('input',undefined,{type:'text',readOnly:true,value:settings.hotkey});input.dataset.setting='hotkey';input.setAttribute('aria-label','唤起应用中心快捷键');input.addEventListener('keydown',e=>{if(e.key==='Tab')return;if(e.key==='Escape'){e.preventDefault();e.stopPropagation();input.value=settings.hotkey;input.blur();return;}e.preventDefault();if(e.isComposing||['Control','Alt','Shift','Meta'].includes(e.key))return;const modifiers=[e.ctrlKey?'Ctrl':'',e.altKey?'Alt':'',e.shiftKey?'Shift':''].filter(Boolean);if(!modifiers.length){status('请包含 Ctrl、Alt 或 Shift 修饰键','error');return;}const key=e.code==='Space'?'Space':/^[a-z0-9]$/i.test(e.key)?e.key.toUpperCase():/^F([1-9]|1[0-2])$/.test(e.key)?e.key:null;if(!key){status('请选择字母、数字、空格或 F1–F12','error');return;}input.value=[...modifiers,key].join('+');change('hotkey',input.value);});const capture=element('div',undefined,{className:'component-order'}),clear=element('button','清除',{type:'button'});clear.addEventListener('click',()=>{input.value='';change('hotkey','');});capture.append(input,clear);row('唤起应用中心','点击后录制组合键；Esc 取消，占用时保留原绑定',capture);note('应用中心内：Ctrl+K 聚焦搜索，方向键选择，Enter 打开，Tab 遍历控件。Esc 依次取消拖动、关闭菜单或文件夹、关闭应用中心。中文输入法选字时不会触发打开。');}
   if(section==='displays')monitorControls();
   if(section==='performance'){toggle('manualPaused','手动暂停动效','其他暂停原因消失后也保持暂停');toggle('pauseOnBattery','使用电池时暂停','接通电源后按其他条件决定是否恢复');toggle('pauseOnPowerSaver','省电模式时暂停','跟随 Windows 省电状态');toggle('pauseOnRemote','远程桌面时暂停','降低远程会话中的绘制开销');note('全屏覆盖、锁屏或关闭屏幕时会暂停对应动效。');}
-  window.PrismDesktop?.extend({section,settings,fields,row,choice,toggle,note,change,post,element});
+  window.PrismDesktop?.extend({section,settings,fields,row,choice,toggle,note,change,changeMonitor,post,element});
   window.dispatchEvent(new CustomEvent('prism-panel-change',{detail:{mode:page==='settings'&&section==='lyrics'?'music':''}}));
  }
  function applyVisual(){if(!settings)return;if(settings.reducedMotion||settings.manualPaused)stopAppsEntrance();updateLayoutLock();syncGlassEditor();document.documentElement.style.setProperty('--text-scale',(settings.textScale||100)/100);document.body.classList.toggle('reduced-motion',!!settings.reducedMotion);window.dispatchEvent(new CustomEvent('prism-settings-applied',{detail:settings}));window.PrismApps?.configure?.({columns:settings.gridColumns,showLabels:settings.showLabels});if(layout)renderGlass();}
  function renderGlass(){document.body.classList.toggle('welcome-motion-paused',!visible||!!layout?.paused||!!settings?.manualPaused);if(!layout||!glassReceive)return;glassReceive({...layout,type:'layout',width:innerWidth,height:innerHeight,theme:settings?.theme||layout.theme,paused:!visible||layout.paused||settings?.reducedMotion||reduced.matches,cards:[{name:'Workspace',x:1,y:1,w:innerWidth-2,h:innerHeight-2,r:32,fixedShape:true,rimStrength:.6}],...window.PrismDesktop?.geometry()});}
  function stopAppsEntrance(){$('apps-page').classList.remove('workspace-apps-opening');}
  function enterApps(){stopAppsEntrance();if(visible&&!reduced.matches&&!settings?.reducedMotion&&!settings?.manualPaused&&!layout?.paused)$('apps-page').classList.add('workspace-apps-opening');}
- function open(next){const nextPage=next==='apps'?'apps':'settings',entering=nextPage==='apps'&&(page!=='apps'||appsEntrancePending);page=nextPage;syncGlassEditor();if(page==='apps'){if(entering){appsEntrancePending=false;enterApps();}}else{appsEntrancePending=true;stopAppsEntrance();}$('apps-feedback').hidden=page!=='apps';$('workspace-status').hidden=page==='apps';$('retry-save').hidden=page==='apps'||!blocked;$('apps-page').hidden=page!=='apps';$('settings-page').hidden=page!=='settings';$('show-apps').setAttribute('aria-pressed',String(page==='apps'));$('show-settings').setAttribute('aria-pressed',String(page==='settings'));$('keyboard-hint').textContent=page==='apps'?'方向键选择 · Enter 打开 · Esc 返回':'自动保存 · Esc 关闭';post({action:'page',page,section});if(page==='apps')requestAnimationFrame(()=>PrismApps.focus());else{renderSettings();if(section==='companion'&&!blocked)status('连接与权限管理');requestAnimationFrame(()=>document.querySelector('#settings-nav [aria-current=page]')?.scrollIntoView({block:'nearest'}));}window.dispatchEvent(new CustomEvent('prism-panel-change',{detail:{mode:page==='settings'&&section==='lyrics'?'music':''}}));}
+ function open(next){const nextPage=next==='apps'?'apps':'settings',entering=nextPage==='apps'&&(page!=='apps'||appsEntrancePending);page=nextPage;syncGlassEditor();if(page==='apps'){if(entering){appsEntrancePending=false;enterApps();}}else{appsEntrancePending=true;stopAppsEntrance();}$('apps-feedback').hidden=page!=='apps';$('workspace-status').hidden=page==='apps';settingsButtons();$('apps-page').hidden=page!=='apps';$('settings-page').hidden=page!=='settings';$('show-apps').setAttribute('aria-pressed',String(page==='apps'));$('show-settings').setAttribute('aria-pressed',String(page==='settings'));$('keyboard-hint').textContent=page==='apps'?'方向键选择 · Enter 打开 · Esc 返回':'自动保存 · Esc 关闭';post({action:'page',page,section});if(page==='apps')requestAnimationFrame(()=>PrismApps.focus());else{renderSettings();if(section==='companion'&&!blocked)status('连接与权限管理');requestAnimationFrame(()=>document.querySelector('#settings-nav [aria-current=page]')?.scrollIntoView({block:'nearest'}));}window.dispatchEvent(new CustomEvent('prism-panel-change',{detail:{mode:page==='settings'&&section==='lyrics'?'music':''}}));}
  function dismiss(){if(page==='apps'&&PrismApps.cancel())return;sendPatch();post({action:'close'});}
  function runtime(value){const box=$('runtime-state');box.replaceChildren(element('strong','当前运行状态'));const monitors=value?.monitors||value?.screens||[];if(monitors.length){for(const monitor of monitors){const line=element('div',(monitor.name||monitor.id||'显示器')+'：');const reasons=monitor.reasons||monitor.pauseReasons||[];line.append(element('span',reasons.length?reasons.join('、'):'动效可运行'));box.append(line);}}else{const reasons=value?.reasons||value?.pauseReasons||[];box.append(element('div',reasons.length?reasons.join('、'):'无活动暂停原因'));}if(value?.hotkeyError)box.append(element('div',value.hotkeyError));if(value?.stageError)box.append(element('div',value.stageError));if(value?.windowError)box.append(element('div',value.windowError));if(value?.glassError)box.append(element('div',value.glassError));}
- function receive(m){if(m.scope==='apps'&&(m.type==='saved'||m.type==='error')){$('apps-feedback').textContent=m.message||'';$('apps-feedback').dataset.state=m.type==='error'?'error':'';return;}if(m.type==='layout'){layout=m;if(layout.paused)stopAppsEntrance();renderGlass();syncGlassEditor();glassReceive?.({type:'wallpaper',version:m.wallpaper,file:m.wallpaperFile});}else if(m.type==='apps'){PrismApps.update(m.snapshot);}else if(m.type==='apps-loading'){$('apps-feedback').setAttribute('aria-busy',String(m.loading));if(m.loading){$('apps-feedback').textContent='正在更新应用库…';$('apps-feedback').dataset.state='';}}else if(m.type==='settings'){if(m.snapshot.photoBusy===false)photoInFlight=false;settings={...m.snapshot,...Object.fromEntries(Object.entries(sent||{}).filter(([key])=>['glassStyle','glassOverrides','glassPresets'].includes(key))),...pending};applyVisual();if(page==='settings')renderSettings();if(m.snapshot.error)status(m.snapshot.error,'error');}else if(m.type==='npu-status'){npu={...npu,...m.value,loaded:true};npuUpdate();}else if(m.type==='npu-result'){npu={...npu,text:m.text||'',busy:!!m.busy,message:m.message||'',error:!!m.error};npuUpdate();}else if(m.type==='updates'){updates=m.value;updateSettingPending=false;if(section==='updates')updateControlsStatus();}else if(m.type==='startup'){startup={...m.value,loaded:true,busy:false};if(section==='startup')startupControlsUpdate();}else if(m.type==='weather-location'){weather.place=m.place;weather.loadError=m.error||'';if($('weather-current'))$('weather-current').textContent=weather.loadError||('当前城市：'+(weather.place?.name||'尚未选择，沿用当前天气配置'));}else if(m.type==='weather-results'){if(m.request!==weather.request||!weather.busy)return;weather.busy=false;weather.more=m.more===true;weather.places=m.places||[];weather.error=m.error||'';weatherResults();}else if(m.type==='page'){if(pages[m.section])section=m.section;open(m.page);}else if(m.type==='dismiss')dismiss();else if(m.type==='visibility'){visible=!!m.visible;renderGlass();syncGlassEditor();if(!visible){cancelWeather();appsEntrancePending=true;stopAppsEntrance();PrismApps.suspend?.();window.dispatchEvent(new CustomEvent('prism-panel-change',{detail:{mode:''}}));}}else if(m.type==='runtime')runtime(m.value);else if(m.type==='saved'){if(m.scope==='settings'){sent=null;blocked=false;status(m.message||'已保存');sendPatch();flushPhotoCommand();if(page==='settings'&&section==='components')renderSettings();}else status(m.message||'已保存');}else if(m.type==='error'){if(m.scope==='settings')photoCommand=null;if(blocked&&m.scope!=='settings')return;if(sent&&m.scope==='settings'){pending={...sent,...pending};sent=null;blocked=true;}status(m.message||'未能保存，点击这里重试','error');}else if(m.type==='widgets'&&m.lyrics){for(const [id,key] of [['lyrics-toggle','enabled'],['lyrics-online','online'],['lyrics-gaps','holdGaps']]){const el=$(id);el.setAttribute('aria-checked',String(m.lyrics[key]));el.textContent=m.lyrics[key]?'开启':'关闭';}$('lyrics-status').textContent=m.lyrics.status||'';$('lyrics-offset').textContent=(m.lyrics.offsetMs/1000).toFixed(1)+' s';}}
+ function receive(m){if(m.scope==='settings'&&(m.type==='saved'||m.type==='error')&&handleSettingsReply(m))return;if(m.scope==='apps'&&(m.type==='saved'||m.type==='error')){$('apps-feedback').textContent=m.message||'';$('apps-feedback').dataset.state=m.type==='error'?'error':'';return;}if(m.type==='layout'){layout=m;if(layout.paused)stopAppsEntrance();renderGlass();syncGlassEditor();glassReceive?.({type:'wallpaper',version:m.wallpaper,file:m.wallpaperFile});}else if(m.type==='apps'){PrismApps.update(m.snapshot);}else if(m.type==='apps-loading'){$('apps-feedback').setAttribute('aria-busy',String(m.loading));if(m.loading){$('apps-feedback').textContent='正在更新应用库…';$('apps-feedback').dataset.state='';}}else if(m.type==='settings'){resolveSettings(m.snapshot);}else if(m.type==='npu-status'){npu={...npu,...m.value,loaded:true};npuUpdate();}else if(m.type==='npu-result'){npu={...npu,text:m.text||'',busy:!!m.busy,canceling:!!m.canceling,message:m.message||'',error:!!m.error};npuUpdate();}else if(m.type==='updates'){updates=m.value;updateSettingPending=false;if(section==='updates')updateControlsStatus();}else if(m.type==='startup'){startup={...m.value,loaded:true,busy:false};if(section==='startup')startupControlsUpdate();}else if(m.type==='weather-location'){weather.place=m.place;weather.loadError=m.error||'';if($('weather-current'))$('weather-current').textContent=weather.loadError||('当前城市：'+(weather.place?.name||'尚未选择，沿用当前天气配置'));}else if(m.type==='weather-results'){if(m.request!==weather.request||!weather.busy)return;weather.busy=false;weather.more=m.more===true;weather.places=m.places||[];weather.error=m.error||'';weatherResults();}else if(m.type==='page'){if(pages[m.section])section=m.section;open(m.page);}else if(m.type==='dismiss')dismiss();else if(m.type==='visibility'){visible=!!m.visible;renderGlass();syncGlassEditor();if(!visible){cancelWeather();appsEntrancePending=true;stopAppsEntrance();PrismApps.suspend?.();window.dispatchEvent(new CustomEvent('prism-panel-change',{detail:{mode:''}}));}}else if(m.type==='runtime')runtime(m.value);else if(m.type==='saved'){if(m.scope==='settings'){sent=null;blocked=false;status(m.message||'已保存');sendPatch();flushPhotoCommand();if(page==='settings'&&section==='components')renderSettings();}else status(m.message||'已保存');}else if(m.type==='error'){if(m.scope==='settings')photoCommand=null;if(blocked&&m.scope!=='settings')return;if(sent&&m.scope==='settings'){pending={...sent,...pending};sent=null;blocked=true;}status(m.message||'未能保存，点击这里重试','error');}else if(m.type==='widgets'&&m.lyrics){for(const [id,key] of [['lyrics-toggle','enabled'],['lyrics-online','online'],['lyrics-gaps','holdGaps']]){const el=$(id);el.setAttribute('aria-checked',String(m.lyrics[key]));el.textContent=m.lyrics[key]?'开启':'关闭';}$('lyrics-status').textContent=m.lyrics.status||'';$('lyrics-offset').textContent=(m.lyrics.offsetMs/1000).toFixed(1)+' s';}}
  window.PrismDesktop?.configure(pages,searchableSettings);
  for(const [key,[icon,label]] of Object.entries(pages)){const button=element('button');button.dataset.page=key;const mark=element('span');mark.innerHTML='<svg class="control-icon" aria-hidden="true"><use href="control-icons.svg#'+key+'"/></svg>';button.append(mark,document.createTextNode(label));button.addEventListener('click',()=>go(key));$('settings-nav').append(button);}
  const windowsSettings=element('button','Windows 设置 ↗',{className:'quiet'});windowsSettings.style.marginTop='auto';windowsSettings.addEventListener('click',()=>post({action:'system',command:'windows-settings'}));$('settings-nav').append(windowsSettings);
  $('show-apps').addEventListener('click',()=>open('apps'));$('show-settings').addEventListener('click',()=>open('settings'));$('close-workspace').addEventListener('click',dismiss);
- $('workspace-status').addEventListener('click',()=>{if(blocked){blocked=false;sendPatch();}});
- $('retry-save').addEventListener('click',()=>{blocked=false;sendPatch();});
+ $('workspace-status').addEventListener('click',()=>{if(!revisioned())retrySettings();});
+ $('retry-save').addEventListener('click',retrySettings);
+ $('discard-settings').addEventListener('click',discardSettings);
  $('settings-query').addEventListener('input',e=>{if(!e.isComposing)searchSettings();});$('settings-query').addEventListener('compositionend',searchSettings);
  function clearSettingsSearch(){$('settings-query').value='';searchSettings();$('settings-query').focus();}
  $('settings-search-clear').addEventListener('click',clearSettingsSearch);
@@ -197,5 +313,5 @@
  document.addEventListener('keydown',e=>{if(composing||e.isComposing||e.keyCode===229)return;if(e.key==='Escape'&&!e.defaultPrevented){e.preventDefault();dismiss();}if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();open('apps');}});
  for(const name of ['pointermove','pointerdown','pointerup'])document.addEventListener(name,e=>glassReceive?.({type:'pointer',x:e.clientX*(window.PrismDesktop?devicePixelRatio:1),y:e.clientY*(window.PrismDesktop?devicePixelRatio:1),down:!!e.buttons}));document.addEventListener('pointerleave',()=>glassReceive?.({type:'pointer',x:-999,y:-999,down:false}));
  PrismGlassRenderer($('glass'),message=>{if(message==='painted')post('painted');else if(message.startsWith('error:'))post(message);},fn=>glassReceive=fn);
- $('apps-page').addEventListener('animationend',e=>{if(e.animationName==='workspace-apps-rise')stopAppsEntrance();});$('apps-page').addEventListener('animationcancel',e=>{if(e.animationName==='workspace-apps-rise')stopAppsEntrance();});PrismApps.init($('apps-page'),post);window.chrome?.webview?.addEventListener('message',e=>receive(e.data));window.addEventListener('resize',renderGlass);reduced.addEventListener('change',()=>{if(reduced.matches)stopAppsEntrance();renderGlass();});window.addEventListener('pagehide',()=>{clearTimeout(saveTimer);sendPatch();});window.PrismWorkspace={receive,open,change,sendPatch,get state(){return{page,section,settings,pending,sent,blocked};}};post('ready');
+ $('apps-page').addEventListener('animationend',e=>{if(e.animationName==='workspace-apps-rise')stopAppsEntrance();});$('apps-page').addEventListener('animationcancel',e=>{if(e.animationName==='workspace-apps-rise')stopAppsEntrance();});PrismApps.init($('apps-page'),post);window.chrome?.webview?.addEventListener('message',e=>receive(e.data));window.addEventListener('resize',renderGlass);reduced.addEventListener('change',()=>{if(reduced.matches)stopAppsEntrance();renderGlass();syncGlassEditor();});window.addEventListener('pagehide',()=>{clearTimeout(saveTimer);sendPatch();});window.PrismWorkspace={receive,open,change,sendPatch,get state(){return{page,section,settings,pending,sent,blocked};}};post('ready');
 })();

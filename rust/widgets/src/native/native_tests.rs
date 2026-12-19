@@ -694,6 +694,68 @@ fn windows_drag_to_second_active_monitor_and_restore_owned_layout() {
 }
 
 #[test]
+fn year_dots_reports_calendar_and_its_physical_center_to_the_sidebar_owner() {
+    let _window = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = WidgetOptions::new(dir.path().into());
+    let (send, receive) = mpsc::channel();
+    options.open_rail = Some(Box::new(move |kind, center| {
+        let _ = send.send((kind, [center.x, center.y]));
+    }));
+    let _private = PrivateDesktop::new(&mut options).unwrap();
+    let handle = start(options).unwrap();
+    handle.show_widget(Kind::YearDots).unwrap();
+    wait_until(|| visibility(&handle, Kind::YearDots));
+    let year = frame(&handle, Kind::YearDots).unwrap().0;
+    let mut bounds = RECT::default();
+    unsafe { GetWindowRect(year, &mut bounds) }.unwrap();
+    click_year_dots_calendar(year);
+    let (kind, point) = receive.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(kind, Kind::Calendar);
+    assert_eq!(point, [
+        bounds.left + (bounds.right - bounds.left) / 2,
+        bounds.top + (bounds.bottom - bounds.top) / 2,
+    ]);
+    assert!(!visibility(&handle, Kind::Calendar));
+    handle.close().unwrap();
+    handle.wait().unwrap();
+}
+
+fn click_year_dots_calendar(hwnd: HWND) {
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let x = (178 * dpi / 96) as isize;
+    let y = (176 * dpi / 96) as isize;
+    let at = LPARAM((y << 16) | x);
+    unsafe {
+        SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at));
+        SendMessageW(hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(at));
+    }
+}
+
+#[test]
+fn year_dots_calendar_button_opens_without_toggling_an_existing_calendar_off() {
+    let _window = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = WidgetOptions::new(dir.path().into());
+    let _private = PrivateDesktop::new(&mut options).unwrap();
+    let handle = start(options).unwrap();
+    handle.show_widget(Kind::YearDots).unwrap();
+    wait_until(|| visibility(&handle, Kind::YearDots));
+    let year = frame(&handle, Kind::YearDots).unwrap().0;
+    click_year_dots_calendar(year);
+    wait_until(|| visibility(&handle, Kind::Calendar));
+    let original = frame(&handle, Kind::Calendar).unwrap().0;
+    click_year_dots_calendar(year);
+    // The mouse messages have been dispatched synchronously to the widget
+    // thread. A broken toggle would have persisted disabled and hidden it.
+    assert!(visibility(&handle, Kind::Calendar));
+    assert_eq!(frame(&handle, Kind::Calendar).unwrap().0, original);
+    assert!(saved(dir.path()).unwrap().layouts[&Kind::Calendar].visible);
+    handle.close().unwrap();
+    handle.wait().unwrap();
+}
+
+#[test]
 fn windows_native_ambient_actions_move_art_then_reduce_to_a_stable_scene() {
     let _window = WINDOWS
         .lock()
@@ -1192,26 +1254,34 @@ fn isolated_sidebar_updates_share_personal_data_without_overwriting_a_draft() {
     assert_eq!(summary.open_tasks, 0);
     assert_eq!(summary.links, ["文档", "文档"]);
     assert!(summary.date.unwrap().contains("2028-02-29"));
+    // Clear from the native companion control after the sidebar write.
+    // sidebar_summary is the production source of the WebView snapshot.
+    handle.open_personal(PersonalPage::Countdown).unwrap();
+    let clear = || unsafe {
+        FindWindowExW(Some(window), None, w!("BUTTON"), w!("清除倒数日")).ok()
+    };
+    wait_until(|| clear().is_some_and(|button| unsafe { IsWindowVisible(button).as_bool() }));
+    let button = clear().unwrap();
+    unsafe { SendMessageW(button, BM_CLICK, None, None); }
+    wait_until(|| crate::sidebar_summary(root).is_ok_and(|current| current.date.is_none()));
+    assert!(saved(root).unwrap().target.is_none());
     assert_eq!(summary.task_items, [("校对".to_owned(), true)]);
     let toggle = || SidebarAction::ToggleTask {
         index: 0,
-        title: "校对".into(),
-        done: true,
+        expected: vec![("校对".into(), true)],
     };
     action(toggle()).unwrap();
     assert!(action(toggle()).is_err(), "reject stale task status");
     assert!(
         action(SidebarAction::RemoveTask {
             index: 0,
-            title: "旧项".into(),
-            done: false
+            expected: vec![("旧项".into(), false)],
         })
         .is_err()
     );
     action(SidebarAction::RemoveTask {
         index: 0,
-        title: "校对".into(),
-        done: false,
+        expected: vec![("校对".into(), false)],
     })
     .unwrap();
     let (title, url) = summary.link_items[1].clone();
@@ -1933,6 +2003,133 @@ fn isolated_backdrops_refresh_only_visible_windows_and_coalesce_updates() {
 }
 
 #[test]
+fn all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads() {
+    let _window = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let scope = RECT { left: 120, top: 110, right: 1420, bottom: 1010 };
+    let opts = || {
+        let mut options = WidgetOptions::new(root.to_owned());
+        options.display_scope = Some(scope);
+        options.lifecycle_fixture = true;
+        options
+    };
+    let mut options = opts();
+    let _desktop = PrivateDesktop::new(&mut options).unwrap();
+    let private = options.desktop;
+    let reopen = || {
+        let mut options = opts();
+        options.desktop = private;
+        start(options).unwrap()
+    };
+    {
+        let mut state = State::open(root).unwrap();
+        state.data.reduced_motion = true;
+        state.add_task("合成测试事项").unwrap();
+        state.data.target_title = "合成测试日期".into();
+        state.data.target = Some("2030-04-10".into());
+        state.save().unwrap();
+    }
+    assert_eq!(Kind::ALL.len(), 24);
+    let disk = |kind: Kind, phase: &str| {
+        let bytes = fs::read(root.join("widgets.json"))
+            .unwrap_or_else(|error| panic!("{kind:?} · {phase}: read committed config: {error}"));
+        let snapshot: crate::model::Data = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|error| panic!("{kind:?} · {phase}: invalid committed config: {error}"));
+        snapshot.layouts.get(&kind).copied()
+            .unwrap_or_else(|| panic!("{kind:?} · {phase}: config has no entry"))
+    };
+    let wait = |host: &WidgetHandle, kind: Kind, show: bool, phase: &str| {
+        // Read the file after the actor acknowledges the production command
+        // or restart. Don't overlap atomic replacement every 15 ms.
+        let layout = disk(kind, phase);
+        assert_eq!(layout.visible, show, "{kind:?} · {phase}: committed config visibility, layout={layout:?}");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while visibility(host, kind) != show {
+            assert!(Instant::now() < deadline,
+                "{kind:?} · {phase}: HWND visible={} expected={show}; disk visible={}; last HWND/paint count={:?}; manager alive={}",
+                visibility(host, kind), layout.visible, frame(host, kind),
+                host.bus.window.load(Ordering::Acquire) != 0);
+            thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let command = |host: &WidgetHandle, kind: Kind, show: bool, phase: &str| {
+        host.confirm(|reply| Command::Lifecycle(show, kind, reply))
+            .unwrap_or_else(|e| panic!("{kind:?} · {phase}: native command failed: {e} ({:?})", e.raw_os_error()));
+        wait(host, kind, show, phase);
+    };
+    let bounds = |host: &WidgetHandle, kind| {
+        let (hwnd, frames) = frame(host, kind).unwrap();
+        assert!(frames > 0, "{kind:?} has not painted");
+        assert_eq!(unsafe { GetWindowThreadProcessId(hwnd, None) },
+            unsafe { GetWindowThreadProcessId(HWND(host.bus.window.load(Ordering::Acquire) as _), None) });
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut rect) }.unwrap();
+        assert!(
+            rect.left >= scope.left && rect.top >= scope.top && rect.right <= scope.right
+                && rect.bottom <= scope.bottom && rect.left < rect.right && rect.top < rect.bottom,
+            "{kind:?} window outside the synthetic work area: {rect:?}"
+        );
+        (hwnd, rect)
+    };
+
+    let coordinates = |layout: Layout| (layout.x, layout.y, layout.scale, layout.visible);
+
+    let handle = start(options).unwrap();
+    let mut layout = std::collections::BTreeMap::new();
+    for (i, kind) in Kind::ALL.into_iter().enumerate() {
+        command(&handle, kind, true, "initial show");
+        let (window, rect) = bounds(&handle, kind);
+        let mut initial = saved(root).unwrap().layouts[&kind];
+        command(&handle, kind, false, "hide");
+        assert_eq!(frame(&handle, kind).unwrap().0, window, "{kind:?} destroyed instead of hiding");
+        command(&handle, kind, true, "show again");
+        assert_eq!(bounds(&handle, kind), (window, rect));
+        // Keep half visible for the first restart, half for the second.
+        if i % 2 == 1 {
+            command(&handle, kind, false, "save hidden for restart");
+            initial.visible = false;
+        }
+        layout.insert(kind, initial);
+        println!("WIDGET_LIFECYCLE kind={kind:?} show=true hide=true reopen_same_window=true");
+    }
+    handle.close().unwrap();
+    handle.wait().unwrap();
+
+    let handle = reopen();
+    for (kind, expected) in &layout {
+        wait(&handle, *kind, expected.visible, "first restart");
+        assert_eq!(coordinates(saved(root).unwrap().layouts[kind]), coordinates(*expected));
+        if expected.visible {
+            bounds(&handle, *kind);
+        } else {
+            assert!(frame(&handle, *kind).is_none(), "{kind:?} painted even though startup state is hidden");
+        }
+    }
+    let enabled = Kind::ALL.into_iter().filter(|kind| !layout[kind].visible).collect();
+    handle.apply_settings(Some(enabled), None, Some(true)).unwrap();
+    for (kind, expected) in &mut layout {
+        expected.visible = !expected.visible;
+        wait(&handle, *kind, expected.visible, "swap via manager settings");
+    }
+    handle.close().unwrap();
+    handle.wait().unwrap();
+
+    let handle = reopen();
+    for (kind, expected) in &layout {
+        wait(&handle, *kind, expected.visible, "second restart");
+        assert_eq!(coordinates(saved(root).unwrap().layouts[kind]), coordinates(*expected));
+        if expected.visible { bounds(&handle, *kind); }
+    }
+    assert!(saved(root).unwrap().layout_locked);
+    handle.close().unwrap();
+    handle.wait().unwrap();
+    println!("WIDGET_LIFECYCLE restored_all_24_across_two_starts=true");
+    // Intentionally not exercised: live battery/network/weather/media, photo
+    // picker and slot content, system shortcuts, drawing accuracy and cross-screen drag.
+}
+
+#[test]
 #[ignore = "Collect every desktop card in both themes on a non-input desktop"]
 fn private_all_widget_cards() {
     use crate::{WeatherSky, WeatherTile};
@@ -1995,6 +2192,7 @@ fn private_all_widget_cards() {
             night: Some(false),
             status: "固定样例",
             source: String::new(),
+            sample_local: None,
             temperature: Some(15.),
             high: Some(17.),
             low: Some(9.),
@@ -2212,6 +2410,7 @@ fn windows_weather_draws_all_scenes_and_stops_on_expiry_or_hide() {
         night: Some(night),
         status: "固定样例",
         source: String::new(),
+        sample_local: None,
         temperature: Some(15.),
         high: Some(17.),
         low: Some(9.),
@@ -2533,4 +2732,198 @@ fn windows_playing_and_paused_cover_use_an_actual_silent_system_media_session() 
     snap("music-astro-idle.png");
     handle.close().unwrap();
     handle.wait().unwrap();
+}
+
+#[test]
+fn workbench_settings_compare_on_widget_owner_then_allow_reviewed_retry() {
+    let _window = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut options = WidgetOptions::new(root.to_owned());
+    options.display_scope = Some(RECT { left: 100, top: 100, right: 1100, bottom: 900 });
+    options.lifecycle_fixture = true;
+    let _desktop = PrivateDesktop::new(&mut options).unwrap();
+    let handle = start(options).unwrap();
+
+    let saved_settings = || crate::widget_settings(root).unwrap();
+    let draft_base = saved_settings();
+    assert!(!draft_base.layout_locked);
+    // Another entry point saves on the same owner before the workbench command.
+    handle.apply_settings(None, Some(vec![Kind::Battery]), None).unwrap();
+    let file = root.join("widgets.json");
+    let bytes = fs::read(&file).unwrap();
+    let stale = handle.apply_settings_if_current(draft_base, None, None, Some(true)).unwrap_err();
+    assert_eq!(stale.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    assert!(!saved_settings().layout_locked);
+
+    handle.apply_settings_if_current(saved_settings(), None, None, Some(true)).unwrap();
+    let confirmed = saved_settings();
+    assert!(confirmed.layout_locked);
+    assert_eq!(confirmed.auto_hide, vec![Kind::Battery]);
+    handle.close().unwrap();
+    handle.wait().unwrap();
+}
+
+#[test]
+fn silent_hourglass_pauses_resumes_and_expires_while_hidden() {
+    let _windows = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let make_options = || {
+        let mut options = WidgetOptions::new(root.to_owned());
+        options.display_scope = Some(RECT { left: 100, top: 100, right: 1100, bottom: 900 });
+        options.lifecycle_fixture = true;
+        options
+    };
+    let mut options = make_options();
+    let _desktop = PrivateDesktop::new(&mut options).unwrap();
+    let private = options.desktop;
+    // A normal 15-minute hourglass, with a short remaining interval
+    // constructed using its real pause model. No OS clock change.
+    let mut state = State::open(root).unwrap();
+    let now_ms = now();
+    let near_end = 5_000;
+    state.data.reduced_motion = true;
+    state.data.hourglass.set_minutes(15);
+    state.data.hourglass.toggle(now_ms - (900_000 - near_end));
+    state.data.hourglass.toggle(now_ms);
+    state.save().unwrap();
+    drop(state);
+
+    let read = || saved(root).expect("hourglass state not persisted").hourglass;
+    let click = |handle: &WidgetHandle, x: i32| {
+        wait_until(|| visibility(handle, Kind::Hourglass));
+        let hwnd = frame(handle, Kind::Hourglass).unwrap().0;
+        let mut pid = 0;
+        let dpi = unsafe {
+            assert_ne!(GetWindowThreadProcessId(hwnd, Some(&mut pid)), 0);
+            assert_eq!(pid, std::process::id());
+            i32::try_from(GetDpiForWindow(hwnd)).unwrap()
+        };
+        assert!(dpi > 0);
+        let pos = LPARAM((((174 * dpi + 48) / 96) as isize) << 16 | ((x * dpi + 48) / 96) as isize);
+        unsafe {
+            SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(pos));
+            SendMessageW(hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(pos));
+        }
+    };
+
+    let handle = start(options).unwrap();
+    handle.apply_settings(Some(vec![Kind::Hourglass]), None, None).unwrap();
+    assert_eq!(read().remaining_ms(now()), near_end);
+    click(&handle, 48);
+    assert!(read().running());
+    click(&handle, 48);
+    let paused = read();
+    let remaining = paused.remaining_ms(now());
+    assert!(!paused.running() && (1..=near_end).contains(&remaining));
+    assert_eq!(paused.completed(), 0);
+    handle.close().unwrap();
+    handle.wait().unwrap();
+
+    let reopen = || {
+        let mut options = make_options();
+        options.desktop = private;
+        start(options).unwrap()
+    };
+    let handle = reopen();
+    assert_eq!(read().remaining_ms(now()), remaining);
+    assert!(!read().running());
+    click(&handle, 48);
+    assert!(read().running());
+    handle.apply_settings(Some(vec![]), None, None).unwrap();
+    wait_until(|| !visibility(&handle, Kind::Hourglass));
+    assert!(read().running(), "hourglass expired before it was hidden");
+    let wait = Instant::now() + Duration::from_secs(9);
+    loop {
+        let state = read();
+        if !state.running() {
+            assert_eq!(state.remaining_ms(now()), 0);
+            assert_eq!(state.completed(), 1);
+            break;
+        }
+        assert!(Instant::now() < wait, "hidden hourglass did not expire through its timer");
+        thread::sleep(Duration::from_millis(35));
+    }
+    handle.close().unwrap();
+    handle.wait().unwrap();
+
+    let handle = reopen();
+    assert!(!visibility(&handle, Kind::Hourglass));
+    assert_eq!(read().completed(), 1);
+    handle.apply_settings(Some(vec![Kind::Hourglass]), None, None).unwrap();
+    click(&handle, 196);
+    let reset = read();
+    assert!(!reset.running());
+    assert_eq!(reset.remaining_ms(now()), 900_000);
+    assert_eq!(reset.completed(), 1);
+    handle.close().unwrap();
+    handle.wait().unwrap();
+    println!("SILENT_HOURGLASS pause_reopen_resume=true hidden_expiry=true completed_once=true reset=true");
+}
+
+
+#[test]
+#[ignore = "Own non-input Windows desktop; generated local photos only, no screen reads"]
+fn managed_photo_selection_is_atomic_restarts_and_replaces_only_one_slot() {
+    let _window = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("widgets");
+    let selected: Vec<_> = [
+        ("蓝色 card.png", 5, 4),
+        ("第二张.png", 4, 5),
+        ("third.png", 6, 4),
+        ("fourth.png", 4, 6),
+        ("fifth.png", 7, 4),
+        ("sixth.png", 4, 7),
+    ].into_iter().map(|(name, w, h)| {
+        let file = directory.path().join(name);
+        photo(&file, w, h);
+        file
+    }).collect();
+    let invalid = directory.path().join("invalid.png");
+    fs::write(&invalid, b"this is not a PNG").unwrap();
+    let fixtures = |files: &[PathBuf]| files.iter().map(|p| fs::read(p).unwrap()).collect::<Vec<_>>();
+    let originals = fixtures(&selected);
+
+    let mut options = WidgetOptions::new(root.clone());
+    options.lifecycle_fixture = true;
+    options.display_scope = Some(RECT::default());
+    let _desktop = PrivateDesktop::new(&mut options).unwrap();
+    let mut next = WidgetOptions::new(root.clone());
+    next.lifecycle_fixture = true;
+    next.display_scope = options.display_scope;
+    next.desktop = options.desktop;
+    let handle = start(options).unwrap();
+    let change = |handle: &WidgetHandle, operation| {
+        handle.change_photos(operation).unwrap().recv_timeout(Duration::from_secs(4)).unwrap()
+    };
+    assert!(change(&handle, PhotoChange::Add(vec![selected[0].clone(), invalid])).is_err());
+    assert!(crate::widget_settings(&root).unwrap().photos.is_empty());
+    assert!(change(&handle, PhotoChange::Add(vec![selected[0].clone(); 7])).is_err());
+    assert!(crate::widget_settings(&root).unwrap().photos.is_empty());
+
+    assert_eq!(change(&handle, PhotoChange::Add(selected.clone())).unwrap(), None);
+    let saved = crate::widget_settings(&root).unwrap();
+    assert_eq!(saved.visible, Kind::PHOTOS);
+    let paths: Vec<_> = saved.photos.into_iter().map(|(_, path)| path).collect();
+    assert_eq!(fixtures(&paths), originals);
+    assert!(change(&handle, PhotoChange::Add(vec![selected[0].clone()])).is_err());
+    assert_eq!(fixtures(&paths), originals);
+    drop(handle);
+
+    let restarted = start(next).unwrap();
+    let restored = crate::widget_settings(&root).unwrap();
+    assert_eq!(restored.visible, Kind::PHOTOS);
+    assert_eq!(restored.photos.into_iter().map(|(_, path)| path).collect::<Vec<_>>(), paths);
+    assert_eq!(change(&restarted, PhotoChange::Replace(Kind::Photo, selected[1].clone())).unwrap(), None);
+    let mut expected = originals.clone();
+    expected[0] = originals[1].clone();
+    assert_eq!(fixtures(&paths), expected);
+    assert_eq!(fixtures(&selected), originals);
+    assert_eq!(change(&restarted, PhotoChange::Remove(Kind::Photo)).unwrap(), None);
+    assert_eq!(crate::widget_settings(&root).unwrap().photos.len(), 5);
+    assert!(!paths[0].exists());
+    assert_eq!(fixtures(&paths[1..]), originals[1..]);
 }

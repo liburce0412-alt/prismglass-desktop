@@ -46,13 +46,15 @@ use windows::{
     core::{PCWSTR, w},
 };
 
+#[cfg(test)]
+use crate::model::Task;
 use crate::{
-    Daylight, Theme, WidgetKind as Kind,
-    model::{Layout, State, Task, cadence, illumination, parse_date, valid_title},
+    Daylight, Theme, WidgetKind as Kind, WidgetSettings,
+    model::{Layout, State, cadence, illumination, parse_date, valid_title},
 };
 use canvas::{Canvas, Raster, error};
 use draw::{Frame, Media, Metrics};
-pub use platform::clipboard_history as open_clipboard_history;
+pub use platform::{clipboard_history as open_clipboard_history, pick_photos as choose_widget_photos};
 use platform::{Artwork, SystemReader, now, wide};
 
 const CLASS: PCWSTR = w!("PrismGlassNativeWidget");
@@ -80,6 +82,8 @@ pub struct WidgetOptions {
     #[cfg(test)]
     media_source: Option<String>,
     #[cfg(test)]
+    lifecycle_fixture: bool,
+    #[cfg(test)]
     desktop: Option<isize>,
     pub weather_action: Option<Box<dyn Fn() + Send>>,
     pub open_rail: Option<Box<dyn Fn(Kind, POINT) + Send>>,
@@ -95,6 +99,8 @@ impl WidgetOptions {
             renderer: None,
             #[cfg(test)]
             media_source: None,
+            #[cfg(test)]
+            lifecycle_fixture: false,
             #[cfg(test)]
             desktop: None,
             weather_action: None,
@@ -122,15 +128,20 @@ pub enum SidebarAction {
     CompleteTask(String),
     ToggleTask {
         index: usize,
-        title: String,
-        done: bool,
+        expected: Vec<(String, bool)>,
     },
     RemoveTask {
         index: usize,
-        title: String,
-        done: bool,
+        expected: Vec<(String, bool)>,
     },
     AddLink {
+        title: String,
+        url: String,
+    },
+    EditLink {
+        index: usize,
+        previous_title: String,
+        previous_url: String,
         title: String,
         url: String,
     },
@@ -156,6 +167,15 @@ pub enum SidebarAction {
     Water,
 }
 
+pub enum PhotoChange {
+    Add(Vec<PathBuf>),
+    Replace(Kind, PathBuf),
+    Remove(Kind),
+}
+
+/// The widget owner publishes only after decoding and a successful commit.
+pub type PhotoResult = io::Result<Option<String>>;
+
 enum Command {
     Backdrops,
     Manager,
@@ -164,9 +184,12 @@ enum Command {
     Personal(personal::Page),
     Show(Kind),
     Toggle(Kind),
+    #[cfg(test)]
+    Lifecycle(bool, Kind, mpsc::SyncSender<io::Result<()>>),
     ToggleAutoHide(Kind),
     LockLayout(bool),
     Settings {
+        expected: Option<WidgetSettings>,
         visible: Option<Vec<Kind>>,
         auto_hide: Option<Vec<Kind>>,
         layout_locked: Option<bool>,
@@ -179,6 +202,7 @@ enum Command {
     Motion(bool),
     Photo(Kind, PathBuf),
     RemovePhoto(Kind),
+    ManagePhotos(PhotoChange, mpsc::SyncSender<PhotoResult>),
     Media(Option<(Media, Artwork)>),
 }
 
@@ -264,7 +288,29 @@ impl WidgetHandle {
         auto_hide: Option<Vec<Kind>>,
         layout_locked: Option<bool>,
     ) -> io::Result<()> {
+        self.settings(None, visible, auto_hide, layout_locked)
+    }
+
+    /// Compare the published workbench settings on the widget owner before saving.
+    pub fn apply_settings_if_current(
+        &self,
+        expected: WidgetSettings,
+        visible: Option<Vec<Kind>>,
+        auto_hide: Option<Vec<Kind>>,
+        layout_locked: Option<bool>,
+    ) -> io::Result<()> {
+        self.settings(Some(expected), visible, auto_hide, layout_locked)
+    }
+
+    fn settings(
+        &self,
+        expected: Option<WidgetSettings>,
+        visible: Option<Vec<Kind>>,
+        auto_hide: Option<Vec<Kind>>,
+        layout_locked: Option<bool>,
+    ) -> io::Result<()> {
         self.confirm(|saved| Command::Settings {
+            expected,
             visible,
             auto_hide,
             layout_locked,
@@ -331,6 +377,12 @@ impl WidgetHandle {
         }
         self.bus.post(Command::RemovePhoto(slot))
     }
+    pub fn change_photos(&self, change: PhotoChange) -> io::Result<mpsc::Receiver<PhotoResult>> {
+        let (done, receive) = mpsc::sync_channel(1);
+        self.bus.post(Command::ManagePhotos(change, done))?;
+        Ok(receive)
+    }
+
     pub fn wait(mut self) -> thread::Result<()> {
         self.thread.take().map_or(Ok(()), JoinHandle::join)
     }
@@ -600,6 +652,8 @@ struct Host {
     media: Option<Media>,
     media_cover: Option<Raster>,
     media_cover_at: u64,
+    #[cfg(test)]
+    lifecycle_fixture: bool,
     media_source: Option<String>,
     media_busy: bool,
     media_toggle: bool,
@@ -661,6 +715,8 @@ impl Host {
             media: None,
             media_cover: None,
             media_cover_at: 0,
+            #[cfg(test)]
+            lifecycle_fixture: options.lifecycle_fixture,
             media_source: {
                 #[cfg(test)]
                 {
@@ -826,7 +882,7 @@ impl Host {
         if kind == Kind::Battery || kind == Kind::System {
             self.sample(now());
         }
-        if kind == Kind::Music {
+        if kind == Kind::Music && self.platform_sources_enabled() {
             self.volume = platform::volume(0).ok();
             self.query_media(false);
         }
@@ -841,11 +897,26 @@ impl Host {
 
     fn toggle(&mut self, kind: Kind) -> io::Result<()> {
         if self.enabled(kind) {
-            self.hide(kind)
+            // Keep the HWND visible if its saved setting cannot be replaced.
+            self.state.edit(|data| {
+                if let Some(layout) = data.layouts.get_mut(&kind) {
+                    layout.visible = false;
+                }
+                if kind == Kind::Tide && data.tide.running() {
+                    data.tide.toggle(now());
+                }
+                Ok(())
+            })?;
+            self.hide(kind);
         } else {
-            self.show(kind)?;
+            let previous = self.state.data.clone();
+            if let Err(error) = self.show(kind).and_then(|()| self.state.save()) {
+                self.hide(kind);
+                self.state.data = previous;
+                self.schedule();
+                return Err(error);
+            }
         }
-        self.state.save()?;
         self.update_manager();
         self.schedule();
         Ok(())
@@ -928,10 +999,20 @@ impl Host {
         true
     }
 
+    fn platform_sources_enabled(&self) -> bool {
+        #[cfg(test)]
+        if self.lifecycle_fixture {
+            return false;
+        }
+        true
+    }
+
     fn sample(&mut self, time: u64) {
-        let (system, battery) = (self.visible(Kind::System), self.visible(Kind::Battery));
-        self.reader.read(&mut self.metrics, time, system, battery);
         self.read_at = time;
+        if self.platform_sources_enabled() {
+            let (system, battery) = (self.visible(Kind::System), self.visible(Kind::Battery));
+            self.reader.read(&mut self.metrics, time, system, battery);
+        }
     }
 
     fn query_media(&mut self, toggle: bool) {
@@ -1105,7 +1186,10 @@ impl Host {
         {
             self.sample(time);
         }
-        if time.saturating_sub(self.media_at) >= 2000 && self.visible(Kind::Music) {
+        if time.saturating_sub(self.media_at) >= 2000
+            && self.visible(Kind::Music)
+            && self.platform_sources_enabled()
+        {
             if !self.media_busy && self.set_volume(0).is_err() && self.volume.take().is_some() {
                 self.repaint(Kind::Music);
             }
@@ -1356,6 +1440,11 @@ impl Host {
                 }
             }
             Command::Toggle(kind) => self.toggle(kind)?,
+            #[cfg(test)]
+            Command::Lifecycle(show, kind, reply) => {
+                let result = self.handle(if show { Command::Show(kind) } else { Command::Toggle(kind) });
+                let _ = reply.send(result);
+            }
             Command::ToggleAutoHide(kind) => {
                 self.state.edit(|data| {
                     if !data.auto_hide.remove(&kind) {
@@ -1375,11 +1464,36 @@ impl Host {
                 self.update_manager();
             }
             Command::Settings {
+                expected,
                 visible,
                 auto_hide,
                 layout_locked,
                 saved,
             } => {
+                if let Some(expected) = expected {
+                    let result = (|| -> io::Result<()> {
+                        let disk = self.state.current_widget_settings()?;
+                        let same_members = |a: &[Kind], b: &[Kind]| {
+                            a.len() == b.len() && a.iter().all(|kind| b.contains(kind))
+                        };
+                        let live = Kind::ALL.into_iter().filter(|&kind| self.enabled(kind)).collect::<Vec<_>>();
+                        if !same_members(&expected.visible, &disk.visible)
+                            || !same_members(&expected.visible, &live)
+                            || !same_members(&expected.auto_hide, &disk.auto_hide)
+                            || !self.state.data.auto_hide.iter().eq(disk.auto_hide.iter())
+                            || expected.layout_locked != disk.layout_locked
+                            || expected.layout_locked != self.state.data.layout_locked
+                        {
+                            return Err(io::Error::new(io::ErrorKind::WouldBlock,
+                                "组件设置已在其他入口更新；未覆盖其他修改。"));
+                        }
+                        Ok(())
+                    })();
+                    if result.is_err() {
+                        let _ = saved.send(result);
+                        return Ok(());
+                    }
+                }
                 let mut changes = Vec::new();
                 if let Some(requested) = visible {
                     for kind in Kind::ALL {
@@ -1492,6 +1606,9 @@ impl Host {
             }
             Command::Photo(kind, path) => self.replace_photo(kind, path)?,
             Command::RemovePhoto(kind) => self.remove_photo(kind)?,
+            Command::ManagePhotos(change, done) => {
+                let _ = done.send(self.change_photos(change));
+            }
             Command::Media(value) => self.update_media(value),
         }
         Ok(())
@@ -1656,6 +1773,47 @@ impl Host {
         Ok(())
     }
 
+    fn change_photos(&mut self, change: PhotoChange) -> PhotoResult {
+        match change {
+            PhotoChange::Add(paths) => self.add_photos(paths),
+            PhotoChange::Replace(kind, path) => {
+                self.require_managed_photo(kind)?;
+                self.replace_photo(kind, path)?;
+                Ok(None)
+            }
+            PhotoChange::Remove(kind) => {
+                self.require_managed_photo(kind)?;
+                self.remove_photo(kind)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn require_managed_photo(&self, kind: Kind) -> io::Result<()> {
+        if kind.photo().is_none() || !self.state.photo(kind).try_exists()? {
+            return Err(io::Error::other("照片已移除，请刷新后重试"));
+        }
+        Ok(())
+    }
+
+    fn add_photos(&mut self, paths: Vec<PathBuf>) -> PhotoResult {
+        let cards = self.state.add_photos(paths, platform::photo_file, |kind| default_layout(kind, None))?;
+        let slots = cards.iter().map(|(kind, _)| *kind).collect::<Vec<_>>();
+        self.photos.extend(cards);
+        // The batch is already committed. Do not undo persisted files or
+        // invite a duplicate import if a window cannot be presented today.
+        let mut warning = None;
+        for kind in slots {
+            if let Err(error) = self.show(kind) {
+                warning = Some(format!("照片已添加；部分照片窗口未能显示：{error}"));
+            }
+        }
+        self.update_manager();
+        self.sync_coverage();
+        self.schedule();
+        Ok(warning)
+    }
+
     fn replace_photo(&mut self, kind: Kind, path: PathBuf) -> io::Result<()> {
         let (bytes, image) = platform::photo_file(&path)?;
         platform::store_photo(&self.state.photo(kind), &bytes)?;
@@ -1667,7 +1825,7 @@ impl Host {
     }
 
     fn choose_photo(&mut self, hwnd: HWND, kind: Kind) -> io::Result<()> {
-        if let Some(path) = platform::pick_photo(hwnd) {
+        if let Some(path) = platform::pick_photo(hwnd)? {
             self.replace_photo(kind, path)?;
         }
         Ok(())
@@ -1789,23 +1947,25 @@ impl Host {
             )
     }
 
+    fn send_to_rail(&self, hwnd: HWND, kind: Kind) -> io::Result<bool> {
+        let Some(open) = &self.open_rail else { return Ok(false) };
+        let mut bounds = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut bounds) }.map_err(error)?;
+        open(kind, POINT {
+            x: bounds.left + (bounds.right - bounds.left) / 2,
+            y: bounds.top + (bounds.bottom - bounds.top) / 2,
+        });
+        Ok(true)
+    }
+
     fn click(&mut self, hwnd: HWND, kind: Kind, x: f64, y: f64) -> io::Result<()> {
         let stamp = now();
         let bottom = (160.0..192.0).contains(&y);
         if self.has_rail(kind)
             && x >= f64::from(kind.size().0) - 39.
             && y < 38.
-            && let Some(open) = &self.open_rail
+            && self.send_to_rail(hwnd, kind)?
         {
-            let mut bounds = RECT::default();
-            unsafe { GetWindowRect(hwnd, &mut bounds) }.map_err(error)?;
-            open(
-                kind,
-                POINT {
-                    x: (bounds.left + bounds.right) / 2,
-                    y: (bounds.top + bounds.bottom) / 2,
-                },
-            );
             return Ok(());
         }
         match kind {
@@ -1871,8 +2031,10 @@ impl Host {
             Kind::YearDots if bottom => {
                 return if x < 122.0 {
                     self.show_personal(personal::Page::Countdown)
+                } else if self.send_to_rail(hwnd, Kind::Calendar)? {
+                    Ok(())
                 } else {
-                    self.toggle(Kind::Calendar)
+                    self.handle(Command::Show(Kind::Calendar)).map(|_| ())
                 };
             }
             Kind::Bonsai if bottom => {

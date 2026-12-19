@@ -1,20 +1,19 @@
+#[cfg(test)]
+use std::{io::Write, thread, time::Duration};
+#[cfg(test)]
+use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 use std::{
     ffi::OsString,
     fs,
-    io::Write,
     path::{Path, PathBuf},
     process::{Child, Command},
     rc::Rc,
-    thread,
-    time::Duration,
 };
 
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use windows::{
     Win32::{
-        Foundation::{
-            ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, HWND, WIN32_ERROR,
-        },
+        Foundation::HWND,
         Graphics::Gdi::{
             DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW, HMONITOR,
             MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
@@ -38,50 +37,12 @@ use crate::{
     dock::{Edge, Layout, Rect, Slot},
 };
 
-pub fn save_json(target: &Path, data: &serde_json::Value) -> Result<()> {
-    let directory = target.parent().ok_or("Settings directory is unavailable")?;
-    fs::create_dir_all(directory)?;
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer_pretty(&mut file, data)?;
-    file.write_all(b"\n")?;
-    file.as_file().sync_all()?;
-    persist_json(file, target)
-}
+pub use crate::settings_file::save_json;
+pub(super) use crate::settings_file::save_bytes;
+#[cfg(test)]
+use crate::settings_file::persist_json;
 
-fn persist_json(mut file: tempfile::NamedTempFile, target: &Path) -> Result<()> {
-    let mut backoff = [10, 20, 40, 80, 150].into_iter();
-    loop {
-        let failure = match file.persist(target) {
-            Ok(_) => return Ok(()),
-            Err(failure) => failure,
-        };
-        // Win32 can return access denied if a reader omits FILE_SHARE_DELETE.
-        let code = failure
-            .error
-            .raw_os_error()
-            .map(|code| WIN32_ERROR(code as u32));
-        let blocked = matches!(
-            code,
-            Some(ERROR_ACCESS_DENIED | ERROR_LOCK_VIOLATION | ERROR_SHARING_VIOLATION)
-        );
-        let (true, Some(delay)) = (blocked, backoff.next()) else {
-            return Err(format!(
-                "Could not replace settings file {}: {}",
-                target.display(),
-                failure.error
-            )
-            .into());
-        };
-        file = failure.file;
-        thread::sleep(Duration::from_millis(delay));
-    }
-}
-
-pub fn stable_key(value: &str) -> u64 {
-    value.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-    })
-}
+pub use crate::monitor_preferences::stable_key;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
@@ -330,13 +291,8 @@ impl DockSettings {
         }
     }
 
-    fn file(root: &Path, monitor: &str) -> PathBuf {
-        let key = stable_key(monitor);
-        root.join(format!("dock-{key:016x}.json"))
-    }
-
     pub fn load(root: &Path, monitor: &str) -> Result<Self> {
-        let file = Self::file(root, monitor);
+        let file = crate::monitor_preferences::dock_file(root, monitor);
         let data = match fs::read(&file) {
             Ok(data) => data,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -344,7 +300,12 @@ impl DockSettings {
             }
             Err(error) => return Err(error.into()),
         };
-        let saved: serde_json::Value = serde_json::from_slice(&data)?;
+        Self::decode(monitor, Some(&data))
+    }
+
+    fn decode(monitor: &str, data: Option<&[u8]>) -> Result<Self> {
+        let Some(data) = data else { return Ok(Self::default()) };
+        let saved: serde_json::Value = serde_json::from_slice(data)?;
         if saved["display"].as_str() != Some(monitor) {
             return Err("Dock settings do not belong to this display".into());
         }
@@ -440,7 +401,29 @@ impl DockSettings {
         if self.edge_offset > MAX_DOCK_OFFSET {
             return Err("Invalid Dock edge offset".into());
         }
-        let target = Self::file(root, monitor);
+        save_json(&crate::monitor_preferences::dock_file(root, monitor), &self.encoded(monitor))
+    }
+
+    pub fn guarded_edit(
+        &self, root: &Path, monitor: &str, expected: &Self,
+    ) -> Result<crate::settings_file::FileEdit> {
+        if self.edge_offset > MAX_DOCK_OFFSET {
+            return Err("Invalid Dock edge offset".into());
+        }
+        let mut encoded = serde_json::to_vec_pretty(&self.encoded(monitor))?;
+        encoded.push(b'\n');
+        let edit = crate::settings_file::FileEdit::capture(
+            crate::monitor_preferences::dock_file(root, monitor),
+            crate::monitor_preferences::DOCK_LIMIT, encoded,
+        )?;
+        if &Self::decode(monitor, edit.previous())? != expected {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock,
+                "磁盘上的 Dock 设置已更新，原文件保留；请重启应用后检查再保存。").into());
+        }
+        Ok(edit)
+    }
+
+    fn encoded(&self, monitor: &str) -> serde_json::Value {
         let order: Vec<_> = self
             .order
             .iter()
@@ -449,7 +432,7 @@ impl DockSettings {
                 _ => serde_json::json!(action.key()),
             })
             .collect();
-        let saved = serde_json::json!({
+        serde_json::json!({
             "display": monitor,
             "enabled": self.enabled,
             "topBar": self.top_bar,
@@ -459,8 +442,7 @@ impl DockSettings {
             "edge": match self.edge { Edge::Bottom => "bottom", Edge::Left => "left", Edge::Right => "right" },
             "edgeOffset": self.edge_offset,
             "order": order,
-        });
-        save_json(&target, &saved)
+        })
     }
 }
 
@@ -481,6 +463,26 @@ pub struct DesktopFrame {
 }
 
 impl DesktopFrame {
+    /// A single inert action in the verifier's own HWND, not a persisted pin.
+    /// Normal previews and the normal Dock continue to keep Replay in the menu.
+    pub(crate) fn owned_replay_fixture(width: u32, height: u32, dpi: u32, clock: String) -> Self {
+        Self {
+            clock,
+            dock_enabled: true,
+            layout: crate::preview_verification::layout(width, height, dpi),
+            slots: Vec::new(),
+            order: vec![Action::Replay],
+            shortcuts: Vec::new(),
+            selection: None,
+            apps: Rc::default(),
+            recycle_full: false,
+            foreground: HWND::default(),
+            owners: Vec::new(),
+            overflow: Vec::new(),
+            pins: 1,
+        }.positioned(None, 0., None)
+    }
+
     pub fn new(
         width: u32,
         height: u32,
@@ -915,7 +917,7 @@ mod tests {
             DockSettings::load(root, "first-monitor").unwrap().edge,
             Edge::Left
         );
-        let file = DockSettings::file(root, "second-monitor");
+        let file = crate::monitor_preferences::dock_file(root, "second-monitor");
         let mut legacy: serde_json::Value =
             serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         legacy.as_object_mut().unwrap().remove("enabled");

@@ -61,13 +61,21 @@ impl Note {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Link {
     pub(crate) title: String,
     pub(crate) url: String,
 }
 
 impl Link {
+    pub(crate) fn from_fields(title: &str, url: &str) -> io::Result<Self> {
+        let link = Self { title: title.trim().into(), url: url.trim().into() };
+        if !link.valid() || link.title.encode_utf16().count() > 60 {
+            return Err(io::Error::other("名称最多 60 字，且只接受 HTTP 或 HTTPS 网页地址"));
+        }
+        Ok(link)
+    }
+
     pub(crate) fn valid(&self) -> bool {
         let Some((scheme, rest)) = self.url.split_once("://") else {
             return false;

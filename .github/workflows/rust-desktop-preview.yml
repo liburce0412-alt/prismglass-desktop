@@ -1,0 +1,268 @@
+name: Rust desktop candidate
+on:
+  pull_request:
+    branches: [codex/prismglass-desktop-rust]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Pinned 2.0.1 web/Lua reference; never execute an installed user's application.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Portable model and persistence regressions
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked --workspace --exclude prismglass-display
+      - name: Isolated workbench, editor, optics, bookmarks and 2.0.1 comparison
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.62.0
+          python -m playwright install --with-deps chromium
+          python -B rust/desktop/tests/test_workspace_lamps.py
+          python -B rust/desktop/tests/test_workspace_matrix.py
+          python -B rust/desktop/tests/test_workspace_matrix.py --reference
+          python -B rust/desktop/tests/test_bookmark_edit.py
+          python -B rust/desktop/tests/test_ocr_cancel.py
+          python -B rust/desktop/tests/test_update_consent.py
+          python -B rust/desktop/tests/test_sidebar_tasks.py
+          python -B rust/desktop/tests/test_personal_rail.py
+          python -B rust/desktop/tests/test_offline_monitors.py
+          python -B rust/desktop/tests/test_settings_revision.py
+          python -B rust/desktop/tests/test_companion_catalog.py
+          python -B rust/desktop/tests/test_sidebar_calendar.py
+          python -B rust/desktop/tests/test_weather_sidebar.py
+          python -B rust/desktop/tests/test_material_pixels.py
+          python -B rust/desktop/tests/test_editor_pause.py
+  candidate:
+    # A portable failure must not hide native/installer diagnostics, but a
+    # downloadable candidate requires BOTH jobs and every native gate to pass.
+    needs: portable
+    if: "${{ !cancelled() }}"
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RUST_TOOLCHAIN: stable-x86_64-pc-windows-gnu
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Select native GNU tools
+        id: toolchain
+        run: |
+          $candidates = @('C:\mingw64\bin','C:\msys64\mingw64\bin','C:\msys64\ucrt64\bin')
+          $candidates += @(Get-Command gcc.exe -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { Split-Path $_.Source })
+          $bin = $candidates | Where-Object {
+            (Test-Path "$_\gcc.exe") -and (Test-Path "$_\dlltool.exe") -and (Test-Path "$_\windres.exe") -and
+              ((& "$_\gcc.exe" -dumpmachine) -match '^x86_64-w64-mingw32$')
+          } | Select-Object -First 1
+          if (!$bin) { throw 'Missing x64 MinGW' }
+          $bin >> $env:GITHUB_PATH
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+      - name: All Windows targets and focused interactive-free regressions
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tc = '+' + $env:RUST_TOOLCHAIN
+          cargo $tc check --locked --workspace --all-targets
+          cargo $tc test --locked --workspace --no-run
+          cargo $tc test --locked -p prismglass-desktop --bin prismglass-desktop -- status_bar::tests::
+          cargo $tc test --locked -p prismglass-weather --lib
+          cargo $tc test --locked -p prismglass-desktop --test material_model_parity --test continuous_chrome
+          cargo $tc test --locked -p prismglass-desktop --bin prismglass-desktop -- backdrop_
+          # These run on a disposable Actions VM, with a generated 1x1 texture
+          # or a private test desktop. Do not run capture or physical-host suites.
+          $cases = @(
+            @('prismglass-desktop','--bin','prismglass-desktop','local_tools::tests::cancel_owned_ocr_child_and_retry_with_a_new_job'),
+            @('prismglass-desktop','--bin','prismglass-desktop','weather::tests::saved_msn_observation_matches_across_desktop_widget_and_sidebar'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::workspace::system::tests::keyboard_shortcut_contract'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::workspace::system::tests::startup_preserves_unrelated_shortcuts'),
+            @('prismglass-desktop','--bin','prismglass-desktop','stage::singleton_tests::stage_enrollment_and_split_preserve_windows_until_activation'),
+            @('prismglass-desktop','--bin','prismglass-desktop','stage::singleton_tests::split_plans_original_bounds_for_both_windows_and_prunes_closed_groups'),
+            @('prismglass-desktop','--bin','prismglass-desktop','stage::eligibility_tests::non_minimizable_window_is_rejected_before_grouping_or_applying_a_transition'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::workspace::settings::monitor_tests::offline_dock_roundtrip_only_touches_the_target_and_preserves_prior_bytes'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::workspace::settings::monitor_tests::workbench_rejects_disk_settings_changed_by_a_second_writer'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::workspace::settings::monitor_tests::workbench_dock_edit_cannot_replace_newer_file_when_saving_or_rolling_back'),
+            @('prismglass-desktop','--bin','prismglass-desktop','lyrics::tests::consent_and_all_eight_styles_persist_in_preview_settings'),
+            @('prismglass-desktop','--bin','prismglass-desktop','lyrics::tests::lrclib_requires_matching_version_escapes_metadata_and_rejects_wrong_timings'),
+            @('prismglass-desktop','--bin','prismglass-desktop','lyrics::tests::qq_uses_one_verified_mid_and_rejects_ambiguous_or_missing_details'),
+            @('prismglass-desktop','--bin','prismglass-desktop','lyrics::tests::netease_needs_one_local_version_and_only_sends_that_id'),
+            @('prismglass-desktop','--bin','prismglass-desktop','lyrics::tests::cancelling_during_a_lookup_disallows_its_reply'),
+            @('prismglass-desktop','--bin','prismglass-desktop','island::tests::imported_lrc_keeps_ordered_timestamps_and_ignores_metadata'),
+            @('prismglass-desktop','--bin','prismglass-desktop','island::tests::timing_offsets_and_blank_lrc_cues_match_the_desktop_dock'),
+            @('prismglass-desktop','--bin','prismglass-desktop','graphics::initial_backdrop_tests::native_startup_and_theme_replay_cannot_draw_fixture_scenery_by_default'),
+            @('prismglass-desktop','--bin','prismglass-desktop','graphics::initial_backdrop_tests::generated_monitor_sources_keep_negative_origin_crop_and_never_mix_colors'),
+            @('prismglass-desktop','--bin','prismglass-desktop','window::verification_tests::normal_preview_excludes_menu_replay_but_owned_fixture_hitmap_includes_it'),
+            @('prismglass-desktop','--bin','prismglass-desktop','app_center::library::tests::catalog_scans_only_injected_sources_and_repairs_without_losing_other_records'),
+            @('prismglass-desktop','--bin','prismglass-desktop','catalog_store::tests::independent_process_rejects_busy_store_then_retries_after_handle_close'),
+            @('prismglass-shelf','--lib','','win::capture_tests::real_shelf_clears_marked_window_in_both_open_orders_and_after_it_hides'),
+            @('prismglass-launch','--lib','','tests::desktop_update_check_stays_metadata_only_until_explicit_opt_in'),
+            @('prismglass-launch','--lib','','windows::revoking_desktop_updates_stops_an_inflight_synthetic_payload'),
+            @('prismglass-launch','--lib','','windows::fixture_lifecycle::synthetic_candidate_requires_readiness_and_valid_assets'),
+            @('prismglass-widgets','--lib','','native::native_tests::year_dots_calendar_button_opens_without_toggling_an_existing_calendar_off'),
+            @('prismglass-widgets','--lib','','model::tests::widget_config_replacement_retries_real_share_conflicts_without_losing_flushed_data'),
+            @('prismglass-widgets','--lib','','native::native_tests::all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads'),
+            @('prismglass-widgets','--lib','','native::native_tests::year_dots_reports_calendar_and_its_physical_center_to_the_sidebar_owner'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::sidebars::web::tests::calendar_uses_the_programmatic_left_sidebar_page_only'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::sidebars::commands::tests::task_row_actions_require_generation_and_the_rendered_row'),
+            @('prismglass-widgets','--lib','','native::native_tests::isolated_sidebar_updates_share_personal_data_without_overwriting_a_draft'),
+            @('prismglass-widgets','--lib','','native::native_tests::silent_hourglass_pauses_resumes_and_expires_while_hidden'),
+            @('prismglass-widgets','--lib','','native::platform::photo_picker_tests::explorer_photo_result_preserves_unicode_multi_paths_and_rejects_invalid_leaves'),
+            @('prismglass-widgets','--lib','','native::native_tests::managed_photo_selection_is_atomic_restarts_and_replaces_only_one_slot'),
+            @('prismglass-widgets','--lib','','native::native_tests::workbench_settings_compare_on_widget_owner_then_allow_reviewed_retry'),
+            @('prismglass-widgets','--lib','','native::native_tests::restored_static_widget_has_a_frame_and_repeated_sync_leaves_settings_at_rest')
+          )
+          $discovered = @{}
+          $failed = [System.Collections.Generic.List[string]]::new()
+          foreach ($case in $cases) {
+            $sel = @($case[1]); if ($case[2]) { $sel += $case[2] }
+            $pkg = $case[0]; $name = $case[3]
+            $key = $pkg + ":" + ($sel -join ":")
+            try {
+              if (!$discovered.ContainsKey($key)) {
+                $listed = @(cargo $tc test --locked -p $pkg @sel -- --list)
+                if ($LASTEXITCODE -ne 0) { throw "Native test enumeration returned $LASTEXITCODE" }
+                $discovered[$key] = $listed
+              }
+              if ($discovered[$key] -cnotcontains "${name}: test") { throw "Expected exact native test not present: $name" }
+              $flags = @('--exact')
+              if ($name -ceq 'native::native_tests::all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads') { $flags += '--nocapture' }
+              if ($name -ceq 'native::native_tests::managed_photo_selection_is_atomic_restarts_and_replaces_only_one_slot') { $flags += '--ignored' }
+              cargo $tc test --locked -p $pkg @sel -- $name @flags
+              if ($LASTEXITCODE -ne 0) { throw "Native test returned $LASTEXITCODE" }
+            } catch {
+              $failed.Add("${pkg}: ${name}")
+              Write-Host "::error::Native regression ${name}: $($_.Exception.Message)"
+            }
+          }
+          if ($failed.Count) { throw ("Failed native regressions: " + ($failed -join '; ')) }
+      - name: Validate layout, weather, dock, glass and portable archive contracts
+        if: "${{ !cancelled() && steps.toolchain.outcome == 'success' }}"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./rust/desktop/tests/TestHarnessLayout.ps1
+          node tests/TestWeatherPresentation.js
+          node tests/TestDockTransition.js
+          node tests/TestGlassOutlineMessages.js
+          python -B -m unittest discover -v -s rust/packaging -p test_portable_zip.py
+      - name: Package and exercise relocated candidate
+        id: package
+        if: "${{ !cancelled() && steps.toolchain.outcome == 'success' }}"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $compiler = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+          $out = Join-Path $env:RUNNER_TEMP 'rust-desktop-candidate'
+          ./rust/packaging/Build-Products.ps1 -Product Desktop -Toolchain $env:RUST_TOOLCHAIN -Iscc $compiler -Output $out -PortableDesktop
+          $dirs = @(Get-ChildItem -LiteralPath "$out/prismglass-desktop" -Directory)
+          if ($dirs.Count -ne 1) { throw 'Expected one bundle' }
+          $folder = $dirs[0].FullName
+          $r = (Get-Content -LiteralPath "$folder/manifest.json" -Raw | ConvertFrom-Json).release
+          $export = New-Item -ItemType Directory -Path "$out/export"
+          $zip = Join-Path $export ("PrismGlass-Desktop-{0}-{1}-x64.zip" -f $r.version,$r.build)
+          python rust/packaging/portable_zip.py $folder $zip
+          $moved = Join-Path $env:RUNNER_TEMP 'relocated desktop preview'
+          Expand-Archive -LiteralPath $zip -DestinationPath $moved
+          $actual = (& "$moved/prismglass-desktop-launcher.exe" --build-info | Out-String) | ConvertFrom-Json
+          if ($actual.product -cne $r.product -or $actual.version -cne $r.version -or $actual.build -cne $r.build) { throw 'Relocated launcher identity mismatch' }
+          $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          $consent = (./rust/validation/Test-PortableUpdateConsent.ps1 -Archive $zip -ExpectedSha256 $sha | Out-String) | ConvertFrom-Json
+          if ($consent.release.build -cne $r.build -or $consent.freshAutomatic -ne $false) { throw 'Unexpected portable update consent receipt' }
+          $consent | ConvertTo-Json -Depth 6 | Set-Content "$export/portable-consent.json" -Encoding utf8NoBOM
+          $setup = Join-Path $folder ("prismglass-desktop-{0}-{1}-setup.exe" -f $r.version,$r.build)
+          $file = Get-Item -LiteralPath $setup
+          Copy-Item -LiteralPath $setup -Destination $export
+          $setupSha = (Get-FileHash -LiteralPath (Join-Path $export $file.Name) -Algorithm SHA256).Hash
+          if ($setupSha -cne (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash) { throw 'Installer copy changed' }
+          [ordered]@{commit=$env:GITHUB_SHA; release=$actual; archive=(Split-Path -Leaf $zip); sha256=$sha; setup=$file.Name; setupSha256=$setupSha; check='Relocated launcher build info, not interactive parity'} | ConvertTo-Json | Set-Content "$export/candidate.json"
+      - name: Start packaged synthetic preview on its own non-input Windows desktop
+        if: "${{ !cancelled() && steps.package.outcome == 'success' }}"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Disposable hosted Windows runner required' }
+          $moved = Join-Path $env:RUNNER_TEMP 'relocated desktop preview'
+          $scratch = Join-Path $env:RUNNER_TEMP ('packaged-preview-' + [guid]::NewGuid().ToString('N'))
+          $receipt = ./rust/desktop/tests/TestIsolatedHost.ps1 -Executable (Join-Path $moved 'prismglass-desktop-launcher.exe') -OutputDirectory $scratch -PackagedPreview
+          if ($receipt.presentations -ne 2 -or $receipt.replayedOwnHwnd -ne 1 -or $receipt.capturedScreen -ne $false) { throw 'Missing isolated preview receipt' }
+          $receipt | ConvertTo-Json | Set-Content (Join-Path $env:RUNNER_TEMP 'rust-desktop-candidate/export/isolated-preview.json') -Encoding utf8NoBOM
+      - name: Verify isolated fresh install, shortcut target, hashes and uninstall
+        if: "${{ !cancelled() && steps.package.outcome == 'success' }}"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'Disposable GitHub-hosted Windows runner required' }
+          $out = Join-Path $env:RUNNER_TEMP 'rust-desktop-candidate'
+          $export = Join-Path $out 'export'
+          $id = (Get-Content -LiteralPath "$export/candidate.json" -Raw | ConvertFrom-Json).release
+          $setup = Join-Path $out ("prismglass-desktop/{0}-{1}/prismglass-desktop-{0}-{1}-setup.exe" -f $id.version,$id.build)
+          $logs = Join-Path $out 'installer-test'
+          ./rust/validation/Test-ProductInstallers.ps1 -Product Desktop -DesktopSetup $setup -ScratchParent $env:RUNNER_TEMP -EvidenceDirectory $logs -InstallerIdentityOnly
+          $e = Get-Content -LiteralPath "$logs/installed-desktop.json" -Raw | ConvertFrom-Json
+          if ($e.nativeHostReadinessChecked -ne $false -or $e.desktop -cne ('{0}+{1}' -f $id.version,$id.build)) { throw 'Unexpected installer test receipt' }
+          Copy-Item -LiteralPath "$logs/installed-desktop.json" -Destination $export
+      # Independent gates: even a broken synthetic writer must not hide the
+      # real installer's target, nor may a failing real installer skip its controls.
+      - name: Exercise Unicode shortcut reader positive and negative controls
+        if: "${{ !cancelled() && steps.package.outcome == 'success' }}"
+        run: ./rust/validation/Test-InstallerShortcut.ps1
+      - name: Verify same-version repair and preserve separate configuration
+        if: "${{ !cancelled() && steps.package.outcome == 'success' }}"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./rust/validation/Test-InstallerRepairProof.ps1
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'Disposable GitHub-hosted Windows runner required' }
+          $out = Join-Path $env:RUNNER_TEMP 'rust-desktop-candidate'
+          $export = Join-Path $out 'export'
+          $candidate = Get-Content -LiteralPath "$export/candidate.json" -Raw | ConvertFrom-Json
+          $id = $candidate.release
+          # Test-ProductInstallers checks the prepared manifest beside Setup.
+          # The export folder does not contain that package-side manifest.
+          $packageName = "{0}-{1}" -f $id.version,$id.build
+          $package = Join-Path $out "prismglass-desktop/$packageName"
+          $expectedSetup = "prismglass-desktop-$packageName-setup.exe"
+          if ($candidate.setup -cne $expectedSetup) { throw 'Mismatched prepared installer filename' }
+          $setup = Join-Path $package $expectedSetup
+          if (!(Test-Path -LiteralPath (Join-Path $package 'manifest.json') -PathType Leaf) -or
+              (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -cne $candidate.setupSha256) {
+            throw 'Prepared installer requires its adjacent manifest and must match exported bytes'
+          }
+          $logs = Join-Path $out 'same-version-repair'
+          ./rust/validation/Test-ProductInstallers.ps1 -Product Desktop -DesktopSetup $setup -ScratchParent $env:RUNNER_TEMP -EvidenceDirectory $logs -InstallerIdentityOnly -SameVersionRepair
+          $record = Join-Path $logs 'installed-desktop.json'
+          $proof = (Get-Content -LiteralPath $record -Raw | ConvertFrom-Json).sameVersionRepair
+          if (!$proof -or $proof.release.product -cne $id.product -or $proof.release.version -cne $id.version -or $proof.release.build -cne $id.build -or
+              $proof.sameInstallerSha256 -cne $candidate.setupSha256.ToLowerInvariant() -or $proof.repairedOwnedAsset.name -cne 'LICENSE.txt' -or
+              $proof.repairedOwnedAsset.expectedSha256 -cnotmatch '^[0-9a-f]{64}$' -or $proof.nativeReadinessChecked -ne $false -or
+              $proof.optionalDesktopShortcutCreated -ne $false -or $proof.optionalStartupShortcutCreated -ne $false -or
+              $proof.automaticBefore -ne $true -or $proof.automaticAfter -ne $true -or $proof.uninstallPreservedAppearance -ne $true -or
+              $proof.PSObject.Properties.Name -cnotcontains 'pendingAfter' -or $null -ne $proof.pendingAfter) {
+            throw 'Missing or mismatched same-version repair proof'
+          }
+          foreach ($key in @('seed','appearance','consent')) {
+            if ($proof.sha256BeforeAndAfter.$key -cnotmatch '^[0-9a-f]{64}$') { throw "Missing repair byte comparison: $key" }
+          }
+          Copy-Item -LiteralPath $record -Destination (Join-Path $export 'same-version-installer-repair.json')
+      - uses: actions/upload-artifact@v4
+        if: "${{ success() && needs.portable.result == 'success' }}"
+        with:
+          name: PrismGlass-Rust-desktop-preview
+          path: ${{ runner.temp }}/rust-desktop-candidate/export/
+          if-no-files-found: error
+          retention-days: 14

@@ -52,6 +52,7 @@ use crate::{
     dock_settings_ui,
     graphics::{Composition, Graphics, Target, WallpaperTexture},
     preferences,
+    preview_verification::{self, Replay},
     startup::{Stage, Startup, Theme},
     tray::{TRAY_MESSAGE, Tray},
     updates::{self, Updates},
@@ -286,7 +287,7 @@ struct Preview {
     press: Option<(usize, (f64, f64))>,
     wave: f64,
     last_motion: Instant,
-    tested_click: bool,
+    verification: Option<Replay>,
     input_enabled: bool,
     launcher_signaled: bool,
     tools: Tools,
@@ -320,6 +321,11 @@ impl Preview {
     }
 
     fn desktop_frame(&self) -> DesktopFrame {
+        if self.verification.is_some() {
+            return DesktopFrame::owned_replay_fixture(
+                self.frame.width, self.frame.height, self.dpi, self.clock.clone(),
+            );
+        }
         DesktopFrame::new(
             self.frame.width,
             self.frame.height,
@@ -405,7 +411,7 @@ impl Preview {
                 Some(texture)
             }
             None => {
-                println!("Wallpaper ready: isolated reference");
+                println!("Wallpaper ready: {}", if self.fixture_wallpaper { "isolated reference" } else { "Windows desktop color" });
                 None
             }
         };
@@ -441,7 +447,7 @@ impl Preview {
         self.theme = theme;
         prismglass_display::chrome::set_dark(hwnd, theme == Theme::Astro);
         self.tools.preferences_theme(theme);
-        self.wallpaper = self.graphics.reference_wallpaper(theme)?;
+        self.wallpaper = self.graphics.initial_backdrop(theme, self.fixture_wallpaper)?;
         self.incoming_wallpaper = None;
         self.clean_wallpaper = None;
         self.present()?;
@@ -485,10 +491,14 @@ impl Preview {
         let monitor = display_key(hwnd)?;
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
         if self.monitor != monitor {
-            self.settings = load_settings(&self.data_root, &monitor);
             self.monitor = monitor;
             self.dpi = dpi;
-            self.replay(hwnd, self.theme)?;
+            if self.verification.is_none() {
+                self.settings = load_settings(&self.data_root, &self.monitor);
+                self.replay(hwnd, self.theme)?;
+            } else {
+                self.present()?;
+            }
         } else if self.dpi != dpi {
             self.dpi = dpi;
             self.present()?;
@@ -731,7 +741,47 @@ impl Preview {
         }
     }
 
-    fn event(&mut self, hwnd: HWND, event: Event, verify: bool) -> Result<()> {
+    fn acknowledge_owned_replay(&mut self, hwnd: HWND) -> Result<()> {
+        let (phase, acknowledgement) = match self.verification {
+            Some(Replay::FirstPresentation) => (Replay::FirstPresentation, "first-ack"),
+            Some(Replay::SecondPresentation) => (Replay::SecondPresentation, "second-ack"),
+            _ => return Err("preview-verify phase=replay-input code=presented-before-verified-release".into()),
+        };
+        self.graphics.acknowledge(&self.surface).map_err(|error| {
+            let hresult = error.downcast_ref::<windows::core::Error>()
+                .map(|error| format!(" HRESULT=0x{:08X}", error.code().0 as u32)).unwrap_or_default();
+            format!("preview-verify phase={acknowledgement} code=composition-ack-failed{hresult}")
+        })?;
+        println!("{:.3}s 桌面揭示完成", self.started.elapsed().as_secs_f32());
+        if phase == Replay::SecondPresentation {
+            self.verification = Some(Replay::Complete);
+            unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }
+                .map_err(|_| "preview-verify phase=shutdown code=close-message-failed")?;
+            return Ok(());
+        }
+
+        let index = self.desktop.order.iter().position(|action| *action == Action::Replay)
+            .ok_or("preview-verify phase=replay-slot code=fixture-action-missing")?;
+        let (x, y) = self.desktop.slots.get(index)
+            .and_then(preview_verification::client_center)
+            .ok_or("preview-verify phase=replay-slot code=fixture-slot-missing-or-unencodable")?;
+        if self.desktop.hit(f64::from(x), f64::from(y)) != Some(index) {
+            return Err("preview-verify phase=replay-slot code=fixture-center-not-hittable".into());
+        }
+        let position = LPARAM((u32::from(x as u16) | (u32::from(y as u16) << 16)) as isize);
+        self.verification = Some(Replay::OwnPress((x, y)));
+        // These messages target only the verifier's own window. Do not move
+        // the cursor, switch desktops, invoke a shell action, or ask for capture.
+        unsafe {
+            PostMessageW(Some(hwnd), WM_LBUTTONDOWN, WPARAM(0), position)
+                .map_err(|_| "preview-verify phase=replay-input code=post-press-failed")?;
+            PostMessageW(Some(hwnd), WM_LBUTTONUP, WPARAM(0), position)
+                .map_err(|_| "preview-verify phase=replay-input code=post-release-failed")?;
+        }
+        Ok(())
+    }
+
+    fn event(&mut self, hwnd: HWND, event: Event) -> Result<()> {
         match event {
             Event::Resize => {
                 let (width, height) = client(hwnd)?;
@@ -745,17 +795,17 @@ impl Preview {
                 self.frame = self.graphics.target(width, height)?;
                 self.present()?;
             }
-            Event::UpdateComplete => self.updates.finish(hwnd),
+            Event::UpdateComplete if self.verification.is_none() => self.updates.finish(hwnd),
             Event::DisplayChanged => {
                 self.tools.display_topology_changed();
                 self.move_display(hwnd)?;
             }
             Event::Moved => self.move_display(hwnd)?,
-            Event::PinsChanged => {
+            Event::PinsChanged if self.verification.is_none() => {
                 self.settings = load_settings(&self.data_root, &self.monitor);
                 self.present()?;
             }
-            Event::WeatherUpdated => {
+            Event::WeatherUpdated if self.verification.is_none() => {
                 self.tools
                     .sync_widgets(&self.data_root, self.theme, self.reduced)?
             }
@@ -770,36 +820,8 @@ impl Preview {
                         KillTimer(Some(hwnd), TIMER)?;
                     }
                     self.animation = false;
-                    if verify {
-                        self.graphics.acknowledge(&self.surface)?;
-                        println!("{:.3}s 桌面揭示完成", self.started.elapsed().as_secs_f32());
-                        if self.tested_click {
-                            unsafe {
-                                PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0))?;
-                            }
-                        } else {
-                            let i = self
-                                .desktop
-                                .order
-                                .iter()
-                                .position(|action| *action == Action::Replay)
-                                .unwrap();
-                            let icon = self
-                                .desktop
-                                .slots
-                                .get(i)
-                                .ok_or("Dock test icon missing")?
-                                .icon;
-                            let x = ((icon.left + icon.right) * 0.5) as isize;
-                            let y = ((icon.top + icon.bottom) * 0.5) as isize;
-                            let position = LPARAM(x | (y << 16));
-                            self.tested_click = true;
-                            println!("Win32 hit-test replay at ({x}, {y})");
-                            unsafe {
-                                PostMessageW(Some(hwnd), WM_LBUTTONDOWN, WPARAM(0), position)?;
-                                PostMessageW(Some(hwnd), WM_LBUTTONUP, WPARAM(0), position)?;
-                            }
-                        }
+                    if self.verification.is_some() {
+                        self.acknowledge_owned_replay(hwnd)?;
                     }
                 }
             }
@@ -813,8 +835,8 @@ impl Preview {
                     SetTimer(Some(hwnd), CLOCK_TIMER, next.1.max(10), None);
                 }
             }
-            Event::Replay => self.replay(hwnd, self.theme)?,
-            Event::Theme => self.perform(hwnd, Action::Theme)?,
+            Event::Replay if self.verification.is_none() => self.replay(hwnd, self.theme)?,
+            Event::Theme if self.verification.is_none() => self.perform(hwnd, Action::Theme)?,
             Event::Pointer(pointer) if self.input_ready() => {
                 let on_dock = pointer.is_some_and(|(x, y)| self.desktop.follows(x, y));
                 let old = self.pointer;
@@ -831,14 +853,32 @@ impl Preview {
                 }
             }
             Event::Press((x, y)) if self.input_ready() => {
-                if let Some(index) = self.desktop.hit(x, y) {
-                    self.press = Some((index, (x, y)));
-                    unsafe {
-                        SetCapture(hwnd);
+                let index = self.desktop.hit(x, y);
+                if let Some(verification) = self.verification.as_mut() {
+                    if verification.owned_press(x, y) {
+                        let index = index.filter(|i| self.desktop.order.get(*i) == Some(&Action::Replay))
+                            .ok_or("preview-verify phase=replay-input code=owned-press-missed-replay")?;
+                        self.press = Some((index, (x, y)));
                     }
+                } else if let Some(index) = index {
+                    self.press = Some((index, (x, y)));
+                    unsafe { SetCapture(hwnd); }
                 }
             }
             Event::Release((x, y)) => {
+                if let Some(verification) = self.verification.as_mut() {
+                    if verification.owned_release(x, y) {
+                        let from = self.press.take().map(|(index, _)| index);
+                        if from.is_none() || from != self.desktop.hit(x, y)
+                            || from.and_then(|index| self.desktop.order.get(index)) != Some(&Action::Replay)
+                        {
+                            return Err("preview-verify phase=replay-input code=owned-release-missed-replay".into());
+                        }
+                        println!("Win32 hit-test replay at owned fixture slot");
+                        self.perform(hwnd, Action::Replay)?;
+                    }
+                    return Ok(());
+                }
                 if let Some((from, (down_x, down_y))) = self.press.take() {
                     unsafe {
                         ReleaseCapture()?;
@@ -870,13 +910,13 @@ impl Preview {
                     self.present()?;
                 }
             }
-            Event::Activate if self.input_ready() && self.settings.enabled => {
+            Event::Activate if self.verification.is_none() && self.input_ready() && self.settings.enabled => {
                 if let Some(index) = self.focus {
                     self.perform(hwnd, self.desktop.order[index])?;
                 }
             }
-            Event::Menu(pointer) if self.input_ready() => self.menu(hwnd, pointer, None)?,
-            Event::Command(command) if self.input_ready() => self.command(hwnd, command)?,
+            Event::Menu(pointer) if self.verification.is_none() && self.input_ready() => self.menu(hwnd, pointer, None)?,
+            Event::Command(command) if self.verification.is_none() && self.input_ready() => self.command(hwnd, command)?,
             Event::TrayMenu(position) if self.input_ready() => {
                 self.menu(hwnd, None, Some(position))?
             }
@@ -950,6 +990,9 @@ pub fn run(
     let _instance = unsafe {
         let instance = Instance(CreateMutexW(None, false, PCWSTR(mutex.as_ptr()))?);
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            if verify {
+                return Err("preview-verify phase=setup code=existing-window-not-owned".into());
+            }
             return activate_existing(class);
         }
         instance
@@ -1002,7 +1045,7 @@ pub fn run(
     };
     let hwnd = window.0;
     prismglass_display::chrome::set_reduced_motion(reduced);
-    if let Ok(appearance) = crate::appearance::Appearance::load(&data_root) {
+    if !verify && let Ok(appearance) = crate::appearance::Appearance::load(&data_root) {
         prismglass_display::chrome::set_right(appearance.data["trafficLights"] == "right");
     }
     prismglass_display::chrome::attach_composed(hwnd, theme == Theme::Astro)?;
@@ -1014,13 +1057,17 @@ pub fn run(
     );
     let surface = graphics.compose(hwnd, width, height)?;
     let frame = graphics.target(width, height)?;
-    let wallpaper = graphics.reference_wallpaper(theme)?;
+    let wallpaper = graphics.initial_backdrop(theme, fixture_wallpaper)?;
     let monitor = display_key(hwnd)?;
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-    let settings = load_settings(&data_root, &monitor);
+    let settings = if verify { DockSettings::default() } else { load_settings(&data_root, &monitor) };
     let tray = if verify { None } else { Tray::new(hwnd).ok() };
     let (time, next) = clock();
-    let desktop = DesktopFrame::new(width, height, dpi, &settings, time.clone(), None, 0., None);
+    let desktop = if verify {
+        DesktopFrame::owned_replay_fixture(width, height, dpi, time.clone())
+    } else {
+        DesktopFrame::new(width, height, dpi, &settings, time.clone(), None, 0., None)
+    };
     let mut preview = Preview {
         graphics,
         surface,
@@ -1045,7 +1092,7 @@ pub fn run(
         press: None,
         wave: 0.,
         last_motion: started,
-        tested_click: false,
+        verification: verify.then_some(Replay::FirstPresentation),
         input_enabled: false,
         launcher_signaled: false,
         tools: Tools::default(),
@@ -1075,8 +1122,32 @@ pub fn run(
             }
         }
         for event in events.take() {
-            preview.event(hwnd, event, verify)?;
+            preview.event(hwnd, event)?;
         }
     }
+    if verify && preview.verification != Some(Replay::Complete) {
+        return Err("preview-verify phase=shutdown code=exited-before-second-ack".into());
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod verification_tests {
+    use super::*;
+
+    #[test]
+    fn normal_preview_excludes_menu_replay_but_owned_fixture_hitmap_includes_it() {
+        let mut stored = DockSettings::default();
+        assert!(!stored.order.contains(&Action::Replay));
+        stored.order.push(Action::Replay);
+        let ordinary = DesktopFrame::new(1070, 610, 96, &stored, String::new(), None, 0., None);
+        assert!(!ordinary.order.contains(&Action::Replay), "real pins still exclude menu-only Replay");
+        for dpi in [96, 144, 192] {
+            let fixture = DesktopFrame::owned_replay_fixture(1070, 610, dpi, String::new());
+            assert_eq!(fixture.order, vec![Action::Replay]);
+            let (x, y) = preview_verification::client_center(&fixture.slots[0]).unwrap();
+            let selected = fixture.hit(f64::from(x), f64::from(y)).unwrap();
+            assert_eq!(fixture.order[selected], Action::Replay);
+        }
+    }
 }

@@ -5,9 +5,20 @@ param(
     [string]$CoexistenceDirectory,
     [string]$DesktopUpgradeSetup,
     [ValidateSet('Both','Desktop')][string]$Product = 'Both',
-    [string]$EvidenceDirectory
+    [string]$EvidenceDirectory,
+    [switch]$InstallerIdentityOnly,
+    [switch]$SameVersionRepair
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'InstallerRepairProof.ps1')
+if ($SameVersionRepair) {
+    Assert-HostedRepairRunner $IsWindows $env:GITHUB_ACTIONS $env:RUNNER_ENVIRONMENT
+    if ($Product -ne 'Desktop' -or !$InstallerIdentityOnly -or $DesktopUpgradeSetup -or !$EvidenceDirectory) {
+        throw 'SameVersionRepair requires the standalone Desktop identity-only path and a dedicated evidence directory'
+    }
+}
+if (-not ('PrismGlass.Validation.InstallerShortcut' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'InstallerShortcut.cs') }
+if ($InstallerIdentityOnly -and ($Product -ne 'Desktop' -or $DesktopUpgradeSetup)) { throw 'InstallerIdentityOnly accepts a single standalone desktop build; it cannot verify upgrade or readiness' }
 if ($Product -eq 'Both' -and !$CompanionSetup) { throw 'Supply CompanionSetup for the Both product path' }
 if ($Product -eq 'Desktop' -and ($CompanionSetup -or $CoexistenceDirectory)) {
     throw 'Desktop verification accepts only desktop installers and no companion coordination'
@@ -18,6 +29,13 @@ $fixture = Join-Path $parent ('prismglass-install-test-' + [guid]::NewGuid().ToS
 $reportDir = Join-Path $repo 'artifacts/rust-migration/owner-checks'
 if ($Product -eq 'Desktop') { $reportDir = Join-Path $reportDir 'desktop-standalone' }
 if ($EvidenceDirectory) { $reportDir=[IO.Path]::GetFullPath($EvidenceDirectory) }
+if ($SameVersionRepair) {
+    $runnerTemp = Get-Item -LiteralPath $env:RUNNER_TEMP -Force
+    if (!$runnerTemp.PSIsContainer -or ($runnerTemp.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $parent -ne $runnerTemp.FullName) {
+        throw 'SameVersionRepair requires the exact GitHub RUNNER_TEMP as ScratchParent'
+    }
+    Assert-RepairPathUnder $reportDir $runnerTemp.FullName
+}
 $null = [IO.Directory]::CreateDirectory($reportDir)
 $cases = [ordered]@{
     Desktop=@{title='PrismGlass 美化桌面'; setup=(Resolve-Path -LiteralPath $DesktopSetup).Path}
@@ -29,6 +47,9 @@ $results = [Collections.Generic.List[string]]::new()
 $opened = $null
 $phases = @()
 $upgradeEvidence = $null
+$repairEvidence = $null
+$repairProof = $null
+$optionalLinks = [ordered]@{}
 $dataProof = $null
 function Check($value, [string]$message) {
     if (!$value) { throw $message }
@@ -117,17 +138,22 @@ function Check-Assets([string]$directory, $manifest) {
         if ((Get-FileHash -LiteralPath (Join-Path $directory $asset.path)).Hash.ToLowerInvariant() -cne $asset.sha256) { throw "Installed asset differs: $($asset.path)" }
     }
 }
-function Install-One([string]$kind, [string]$Phase) {
+function Install-One([string]$kind, [string]$Phase, [switch]$Repair) {
     $item = $cases[$kind]
-    $log = Join-Path $reportDir ("install-$kind.log")
-    Start-Exact $item.setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$($item.dir)",'/TASKS=',"/LOG=$log") -Phase $Phase
+    $log = Join-Path $reportDir $(if ($Repair) { "install-$kind-repair.log" } else { "install-$kind.log" })
+    $tasks = if ($SameVersionRepair) { '/MERGETASKS=!desktopicon,!autostart' } else { '/TASKS=' }
+    Start-Exact $item.setup @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=$($item.dir)",$tasks,"/LOG=$log") -Phase $Phase
+    if ($SameVersionRepair) {
+        foreach ($label in $optionalLinks.Keys) { Assert-RepairAbsentLink $optionalLinks[$label] $label }
+        Check $true "$kind optional Desktop and Startup shortcuts absent after Setup"
+    }
     Check (Test-Path -LiteralPath $item.key) "Registered distinct $kind uninstall entry"
     $actual = [IO.Path]::TrimEndingDirectorySeparator((Get-ItemProperty -LiteralPath $item.key).InstallLocation)
     Check ($actual -eq $item.dir) "$kind install record points at its isolated directory"
     Check (Test-Path -LiteralPath $item.link) "$kind Start menu shortcut exists"
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($item.link)
-    Check ($shortcut.TargetPath -eq $item.launcher) "$kind shortcut points to its own launcher"
-    $build = (Start-Exact $shortcut.TargetPath @('--build-info') -Capture) | ConvertFrom-Json
+    $linkTarget = [PrismGlass.Validation.InstallerShortcut]::VerifiedTarget($item.link, $item.launcher)
+    Check $true "$kind Start menu shortcut has no arguments and resolves to its own installed launcher"
+    $build = (Start-Exact $linkTarget @('--build-info') -Capture) | ConvertFrom-Json
     $manifest = Get-Content -LiteralPath (Join-Path $item.dir 'seed.json') -Raw | ConvertFrom-Json
     Check (($build.product -ceq $item.id) -and ($build.version -ceq $manifest.release.version) -and ($build.build -ceq $manifest.release.build)) "$kind installed entry reports its packaged Rust build"
     $files = Join-Path $item.dir ('versions/' + $build.version + '-' + $build.build)
@@ -143,10 +169,72 @@ function Uninstall-One([string]$kind, [string]$Phase) {
     }
     $actual=[IO.Path]::TrimEndingDirectorySeparator((Get-ItemProperty -LiteralPath $item.key).InstallLocation)
     if ($actual -ne $item.dir -or [IO.Path]::GetDirectoryName($actual) -ne $fixture) { throw "Unexpected uninstall location: $actual" }
-    Start-Exact (Join-Path $actual 'unins000.exe') @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG='+(Join-Path $reportDir "uninstall-$kind.log"))) -Phase $Phase
+    $uninstaller = Join-Path $actual 'unins000.exe'
+    if ($SameVersionRepair) {
+        Assert-RepairPathUnder $actual $parent
+        $null = Repair-Hash $uninstaller
+    }
+    Start-Exact $uninstaller @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/LOG='+(Join-Path $reportDir "uninstall-$kind.log"))) -Phase $Phase
     $deadline=[DateTime]::UtcNow.AddSeconds(10)
     while ((Test-Path -LiteralPath $item.key) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
     Check (!(Test-Path -LiteralPath $item.key) -and !(Test-Path -LiteralPath $item.link)) "$kind uninstall removed its registry entry and shortcut"
+    if ($SameVersionRepair) {
+        foreach ($label in $optionalLinks.Keys) { Assert-RepairAbsentLink $optionalLinks[$label] $label }
+        Check $true "$kind optional Desktop and Startup shortcuts absent after uninstall"
+    }
+}
+function Repair-Desktop([string]$Profile, [string]$SetupSha256) {
+    $item = $cases.Desktop
+    $seed = Join-Path $item.dir 'seed.json'
+    $config = Join-Path $Profile 'appearance.json'
+    $consent = Join-Path $item.dir 'updates-enabled'
+    $versionDir = Join-Path $item.dir ("versions/$($desktopSeed.version)-$($desktopSeed.build)")
+    Assert-RepairPathUnder $versionDir $parent
+    Assert-RepairPathUnder $Profile $parent
+    $license = Join-Path $versionDir 'LICENSE.txt'
+    $licenseHash = Repair-Hash $license
+    $before = (Start-Exact $item.launcher @('--update-status') -Capture) | ConvertFrom-Json
+    Check ((Same-Release $before.active $desktopSeed) -and !$before.automatic -and $null -eq $before.pending) 'Fresh fixture is active with opt-in off and no queued update'
+    $seedOriginal = Repair-Hash $seed
+    # Add valid JSON whitespace so replacing the seed with bundled bytes fails.
+    [IO.File]::AppendAllText($seed, "`r`n `t`r`n", [Text.UTF8Encoding]::new($false))
+    Check ((Repair-Hash $seed) -cne $seedOriginal -and (Same-Release (Read-Json $seed).release $desktopSeed)) 'Repair seed is distinguishable from the packaged bytes and retains its release'
+    [IO.File]::WriteAllText($config, '{"theme":"Astro","textScale":130,"repairFixture":"合成测试配置"}', [Text.UTF8Encoding]::new($false))
+    Start-Exact $item.launcher @('--automatic-updates','on')
+    $optedIn = (Start-Exact $item.launcher @('--update-status') -Capture) | ConvertFrom-Json
+    Check ((Same-Release $optedIn.active $desktopSeed) -and $optedIn.automatic -and $null -eq $optedIn.pending) 'Explicit fixture update consent set without checking the network or starting the app'
+    # Presence is the real launcher opt-in; marker bytes are deliberately
+    # distinguishable from a fresh empty marker.
+    [IO.File]::WriteAllBytes($consent, [byte[]](0, 107, 255, 59, 10))
+    $beforeHashes = [ordered]@{seed=Repair-Hash $seed; appearance=Repair-Hash $config; consent=Repair-Hash $consent}
+    # Require actual repair rather than only observing an intact reinstall.
+    # Disturb a non-executable asset in the verified isolated install.
+    [IO.File]::WriteAllText($license, 'synthetic changed license; restore from setup', [Text.UTF8Encoding]::new($false))
+    Check ((Repair-Hash $license) -cne $licenseHash) 'An owned non-executable package asset requires repair'
+    Assert-RepairBytes $item.setup $SetupSha256 'installer reused for the second run'
+    Install-One Desktop -Repair
+    Assert-RepairBytes $license $licenseHash 'repaired installed LICENSE.txt'
+    Check $true 'Identical Setup restored the deliberately changed installed LICENSE.txt'
+    Assert-RepairBytes $seed $beforeHashes.seed 'existing seed'
+    Assert-RepairBytes $config $beforeHashes.appearance 'separate synthetic profile'
+    Assert-RepairBytes $consent $beforeHashes.consent 'explicit update marker'
+    $after = (Start-Exact $item.launcher @('--update-status') -Capture) | ConvertFrom-Json
+    Check ((Same-Release $after.active $desktopSeed) -and $after.automatic -and $null -eq $after.pending) 'Same-version Setup retained active build and explicit opt-in without queuing an update'
+    Check $true 'Actual same-version Setup preserved seed, synthetic appearance and explicit update marker bytes'
+    $script:repairProof = @{Path=$config; Hash=$beforeHashes.appearance}
+    [ordered]@{
+        scope='One identical x64 Rust desktop Inno setup, run twice on disposable GitHub-hosted Windows; not an N-1 upgrade'
+        release=$after.active
+        sameInstallerSha256=$SetupSha256
+        repairedOwnedAsset=[ordered]@{ name='LICENSE.txt'; expectedSha256=$licenseHash }
+        sha256BeforeAndAfter=$beforeHashes
+        optionalDesktopShortcutCreated=$false
+        optionalStartupShortcutCreated=$false
+        automaticBefore=$optedIn.automatic
+        automaticAfter=$after.automatic
+        pendingAfter=$after.pending
+        nativeReadinessChecked=$false
+    }
 }
 function Upgrade-Desktop([string]$Phase) {
     $item = $cases.Desktop
@@ -207,6 +295,17 @@ foreach ($kind in $cases.Keys) {
     }
     if (Test-Path -LiteralPath (Split-Path $item.link)) { throw "Preserving existing shortcut group: $($item.title)" }
 }
+if ($SameVersionRepair) {
+    $title = $cases.Desktop.title
+    foreach ($label in 'Desktop','Startup') {
+        $special = if ($label -eq 'Desktop') { 'DesktopDirectory' } else { 'Startup' }
+        $folder = [Environment]::GetFolderPath([Environment+SpecialFolder]$special, [Environment+SpecialFolderOption]::DoNotVerify)
+        if (!$folder -or ![IO.Path]::IsPathFullyQualified($folder)) { throw "Cannot resolve the actual $label shortcut folder" }
+        $optionalLinks[$label] = Join-Path $folder "$title.lnk"
+        Assert-RepairAbsentLink $optionalLinks[$label] $label
+    }
+    if ($optionalLinks.Desktop -eq $optionalLinks.Startup) { throw 'Desktop and Startup are unexpectedly the same location' }
+}
 if ($DesktopUpgradeSetup) {
     $DesktopUpgradeSetup = (Resolve-Path -LiteralPath $DesktopUpgradeSetup).Path
     $desktopSeed = Desktop-SetupRelease $cases.Desktop.setup
@@ -250,9 +349,26 @@ try {
             $content = [guid]::NewGuid().ToString('N')
             [IO.File]::WriteAllText($path, $content)
             $dataProof = @{Path=$path; Content=$content}
-            $native = Join-Path $repo 'rust/desktop/tests/TestIsolatedHost.ps1'
-            & $native -Executable $cases.Desktop.launcher -ReducedMotion -DataDirectory $retainedProfile -OutputDirectory $nativeOutput | Out-Host
-            Check $true 'Installed desktop launcher reached verified Windows readiness'
+            if ($SameVersionRepair) {
+                $repairEvidence = Repair-Desktop $retainedProfile $installers.baseline.sha256
+                Start-Exact $cases.Desktop.launcher @('--automatic-updates','off')
+                $off = (Start-Exact $cases.Desktop.launcher @('--update-status') -Capture) | ConvertFrom-Json
+                Check ($off.automatic -eq $false -and $null -eq $off.pending) 'Fixture opt-in was revoked without starting an update or the application'
+            } elseif ($InstallerIdentityOnly) {
+                $launcher = $cases.Desktop.launcher
+                $before = (Start-Exact $launcher @('--update-status') -Capture) | ConvertFrom-Json
+                Check ($before.automatic -eq $false -and $null -eq $before.pending) 'Fresh desktop installation has automatic updates disabled and no pending version'
+                Start-Exact $launcher @('--automatic-updates','on')
+                $on = (Start-Exact $launcher @('--update-status') -Capture) | ConvertFrom-Json
+                Check ($on.automatic -eq $true) 'Explicitly enabling desktop automatic updates persists across launcher processes'
+                Start-Exact $launcher @('--automatic-updates','off')
+                $off = (Start-Exact $launcher @('--update-status') -Capture) | ConvertFrom-Json
+                Check ($off.automatic -eq $false) 'Disabling desktop automatic updates persists without starting an update or an app'
+            } else {
+                $native = Join-Path $repo 'rust/desktop/tests/TestIsolatedHost.ps1'
+                & $native -Executable $cases.Desktop.launcher -ReducedMotion -DataDirectory $retainedProfile -OutputDirectory $nativeOutput | Out-Host
+                Check $true 'Installed desktop launcher reached verified Windows readiness'
+            }
         }
         Uninstall-One Desktop
         Check ([IO.File]::ReadAllText($dataProof.Path) -ceq $dataProof.Content) 'Desktop uninstall preserved separate test data'
@@ -260,10 +376,17 @@ try {
             scope='Desktop only. A fresh temporary directory and the verified absent per-user desktop AppId and Start-menu group.'
             measuredAt=[DateTimeOffset]::Now.ToString('o')
             desktop=$cases.Desktop.build
+            nativeHostReadinessChecked=(!$InstallerIdentityOnly)
             installers=$installers
             checks=$results
         }
         if ($upgradeEvidence) { $report.desktopUpgrade = $upgradeEvidence }
+        if ($repairEvidence) {
+            Assert-RepairBytes $repairProof.Path $repairProof.Hash 'uninstalled synthetic profile'
+            Check $true 'Uninstall left the synthetic appearance bytes untouched'
+            $repairEvidence.uninstallPreservedAppearance = $true
+            $report.sameVersionRepair = $repairEvidence
+        }
         $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $reportDir 'installed-desktop.json') -Encoding utf8NoBOM
         $results
         return

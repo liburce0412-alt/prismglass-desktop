@@ -6,10 +6,10 @@ window.PrismDesktop = {
   geometry: () => {
     const dpr=devicePixelRatio, width=Math.round(innerWidth*dpr), height=Math.round(innerHeight*dpr);
     // The host clips the window. Cover every pixel even when maximized. Account for
-    // the shader's two-pixel inset and antialiasing at the 45° corner tangent.
+    // the shader's two-DIP inset and a physical antialiasing margin.
     const radius = document.body?.classList.contains('maximized') ? 0 : 20*dpr;
-    const bleed = Math.ceil(2.8+radius*(1-Math.SQRT1_2));
-    return {width,height,cards:[{name:'Workspace', x:-bleed,y:-bleed,w:width+bleed*2,h:height+bleed*2,
+    const bleed = Math.ceil(2*dpr+.8+radius*(1-Math.SQRT1_2));
+    return {width,height,materialScale:dpr,cards:[{name:'Workspace', x:-bleed,y:-bleed,w:width+bleed*2,h:height+bleed*2,
       r:radius,fixedShape:true,rimStrength:.55,adaptiveInk:true}]};
   },
   configure(pages, search) {
@@ -90,7 +90,7 @@ window.PrismDesktop = {
       document.querySelector('.settings-scroll').scrollTop = 0;
     });
   },
-  extend({section,settings,fields,choice,note,change,element}) {
+  extend({section,settings,fields,choice,note,change,changeMonitor,element}) {
     switch (section) {
       case 'welcome': {
         const descriptions = fields.querySelectorAll('.setting-row small');
@@ -154,8 +154,8 @@ window.PrismDesktop = {
             select.append(element('option','Dock · '+label,{value:side}));
           }
           select.value = monitor.edge;
-          select.onchange = () => change('monitors',settings.monitors.map(item =>
-            item.id === monitor.id ? {...item,edge:select.value} : item));
+          select.disabled = monitor.editable === false;
+          select.onchange = () => changeMonitor(monitor.id,'edge',select.value);
           card.querySelector('h3').prepend(select);
           const offset=card.querySelector('input[type=range]');
           if (offset) {

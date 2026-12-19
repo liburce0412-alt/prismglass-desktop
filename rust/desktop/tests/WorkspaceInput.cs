@@ -128,8 +128,10 @@ public sealed class WorkspaceInput : IDisposable {
             for(int y=0;y<=radius;y++){
                 int d=0;
                 while(d<=radius && !PtInRegion(region,d,y)) d++;
-                if(d>radius || Math.Abs(Math.Sqrt((radius-y)*(radius-y)+(radius-d)*(radius-d))-radius)>1.1)
-                    throw new InvalidOperationException("Workspace corner is outside its 20 DIP arc.");
+                double dy=Math.Max(0,radius-y-0.5), limit=Math.Pow(radius,4)-Math.Pow(dy,4);
+                bool Inside(int x) => Math.Pow(Math.Max(0,radius-x-0.5),4)<=limit;
+                if(d>radius || !Inside(d) || (d>0 && Inside(d-1)))
+                    throw new InvalidOperationException("Workspace clip departed from the continuous 20 DIP corner.");
                 profile[y]=d;
             }
             foreach(bool right in new[]{false,true})foreach(bool bottom in new[]{false,true}){

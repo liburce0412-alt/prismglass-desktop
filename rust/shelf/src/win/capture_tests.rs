@@ -864,3 +864,77 @@ fn shelf_clears_the_reserved_top_surface() {
     assert_eq!(shelf_top(area, -830, 10), -820);
     assert_eq!(shelf_top(area, -470, 10), -460);
 }
+
+#[test]
+fn real_shelf_clears_marked_window_in_both_open_orders_and_after_it_hides() -> io::Result<()> {
+    let _guard = WINDOW_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // This test never switches the input desktop or captures any image.
+    let desk = Desktop::private()?;
+    let root = tempfile::tempdir()?;
+    let area = RECT { left: 20, top: 20, right: 980, bottom: 680 };
+    let mut options = ShelfOptions::new(root.path().to_owned());
+    options.desktop = Some(desk.active.0 as isize);
+    options.display_scope = Some(area);
+    options.capture_shortcut = None;
+    options.shelf_shortcut = None;
+    options.reveal_at_top_edge = false;
+    let shelf = start(options)?;
+    let rail = HWND(shelf.window.load(Ordering::Acquire) as _);
+    let top = || -> i32 {
+        let mut bounds = RECT::default();
+        unsafe { GetWindowRect(rail, &mut bounds) }.unwrap();
+        bounds.top
+    };
+    let island = unsafe {
+        CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("Top fixture"),
+            WS_POPUP, area.left + 100, area.top, 300, 60, None, None, None, None)
+    }.map_err(other)?;
+    struct Top(HWND);
+    impl Drop for Top {
+        fn drop(&mut self) { unsafe {
+            let _ = RemovePropW(self.0, TOP_SURFACE);
+            let _ = DestroyWindow(self.0);
+        } }
+    }
+    let island = Top(island);
+    unsafe { SetPropW(island.0, TOP_SURFACE, Some(windows::Win32::Foundation::HANDLE(1usize as _))) }.map_err(other)?;
+    let gap = dpi_scale(rail, 8);
+    // Opening a shelf beneath an already-visible island reads its marked region.
+    unsafe { let _ = ShowWindow(island.0, SW_SHOWNOACTIVATE); }
+    shelf.show()?;
+    wait_until(|| unsafe { IsWindowVisible(rail) }.as_bool() && top() >= area.top + 60 + gap);
+    unsafe { let _ = ShowWindow(island.0, SW_HIDE); }
+    wait_until(|| top() == area.top);
+    // Reserve before showing/enlarging the island: the move must be synchronous.
+    reserve_top_surface(island.0, 175)?;
+    assert!(top() >= area.top + 175 + gap);
+    unsafe {
+        SetWindowPos(island.0, None, 0, 0, 300, 175,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER | SWP_SHOWWINDOW).map_err(other)?;
+    }
+    // After the temporary reservation expires, the live marked footprint takes over.
+    thread::sleep(Duration::from_millis(380));
+    assert!(top() >= area.top + 175 + gap);
+    // Drag the *already visible* island downward. Reserve the destination while
+    // the HWND is still in its original position; no polling delay is allowed.
+    let moved = RECT { left: area.left + 100, top: area.top + 100,
+        right: area.left + 400, bottom: area.top + 275 };
+    reserve_top_surface_at(island.0, moved)?;
+    assert!(top() >= moved.bottom + gap);
+    unsafe {
+        SetWindowPos(island.0, None, moved.left, moved.top, 300, 175,
+            SWP_NOACTIVATE | SWP_NOZORDER).map_err(other)?;
+    }
+    thread::sleep(Duration::from_millis(380));
+    assert!(top() >= moved.bottom + gap);
+    // The toolbar's buttons remain inside the relocated shelf.
+    let control = unsafe { GetDlgItem(Some(rail), 106) }.map_err(other)?;
+    let mut button = RECT::default();
+    unsafe { GetWindowRect(control, &mut button) }.map_err(other)?;
+    assert!(unsafe { IsWindowVisible(control) }.as_bool() && button.top >= top());
+    unsafe { let _ = ShowWindow(island.0, SW_HIDE); }
+    wait_until(|| top() == area.top);
+    shelf.close()?;
+    shelf.wait().map_err(|_| io::Error::other("shelf worker did not stop"))?;
+    Ok(())
+}

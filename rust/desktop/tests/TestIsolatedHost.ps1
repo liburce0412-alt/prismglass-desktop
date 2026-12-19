@@ -7,6 +7,7 @@ param(
  [switch]$Preferences,
  [switch]$PreferencesOnActiveDisplays,
  [switch]$PresentationSubmissions,
+ [switch]$PackagedPreview,
  [ValidateRange(0, [int]::MaxValue)][int]$StartupRuns = 0,
  [ValidateRange(0, 90)][int]$IdleSeconds = 0,
  [ValidateRange(1, [int]::MaxValue)][int]$ExpectedScreens = 2
@@ -18,6 +19,10 @@ if ($Preferences -and ($IdleSeconds -or $StartupRuns -or $DataDirectory)) {
 }
 if ($PresentationSubmissions -and ($Preferences -or $StartupRuns -or $IdleSeconds -or $DataDirectory)) {
  throw 'Presentation diagnostics use a dedicated private desktop and independent profile'
+}
+if ($PackagedPreview -and (!$Executable -or !$OutputDirectory -or $DataDirectory -or $SystemWallpaper -or
+    $Preferences -or $PreferencesOnActiveDisplays -or $PresentationSubmissions -or $StartupRuns -or $IdleSeconds)) {
+ throw 'Packaged preview takes only a disposable output and the isolated package launcher'
 }
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $defaultOutput = Join-Path $repo 'artifacts/prismglass-rust-desktop'
@@ -40,6 +45,29 @@ $shortcut=Join-Path $fixture '参数检查.lnk'
 $argsOutput=Join-Path $fixture 'shortcut-args.txt'
 $trace=Join-Path $out $(if($ReducedMotion){'host-reduced.txt'}else{'host-motion.txt'})
 New-Item -ItemType Directory -Path $fixture | Out-Null
+
+# Inspect only pre-defined signals from the synthetic run, not complete output.
+function Get-PackagedPreviewReceipt([uint32]$result,[string[]]$lines) {
+ $signals=@(foreach($line in $lines) {
+  if($line -cmatch '^D3D11 (hardware|WARP) · Direct2D/DirectWrite · DirectComposition$') { 'backend' }
+  elseif($line -ceq 'Wallpaper ready: isolated reference') { 'fixture' }
+  elseif($line -ceq 'Win32 hit-test replay at owned fixture slot') { 'replay' }
+  elseif($line -cmatch '^\d+\.\d+s 桌面揭示完成$') { 'presented' }
+ })
+ $sequence=$signals -join ','
+ if($result -ne 0 -or $sequence -cne 'backend,fixture,presented,replay,fixture,presented') {
+  $codes=@([regex]::Matches(($lines -join [Environment]::NewLine),'(?i)\bHRESULT=(0x[0-9a-f]{8})\b') | ForEach-Object {$_.Groups[1].Value} | Select-Object -Unique -First 4)
+  $reportedPhases=@(foreach($line in $lines) {
+   if($line -cmatch '^PrismGlass: (preview-verify phase=(setup|first-ack|second-ack|replay-slot|replay-input|shutdown) code=[a-z-]+)(?: HRESULT=0x[0-9A-F]{8})?$') {
+    $Matches[1]
+   }
+  })
+  $phases=@($reportedPhases | Select-Object -Unique -First 4)
+  throw "Packaged preview failed: exit=$result markers=$sequence phases=$($phases -join ',') HRESULT=$($codes -join ',')"
+ }
+ $backend=@($lines | Where-Object {$_ -cmatch '^D3D11 (hardware|WARP) · Direct2D/DirectWrite · DirectComposition$'})[0]
+ [pscustomobject]@{mode='isolated-packaged-preview';backend=$backend;fixtureLoads=2;replayedOwnHwnd=1;presentations=2;capturedScreen=$false;physicalCheck=$false}
+}
 
 if (!('PrismGlassIsolatedHost' -as [type])) {
  Add-Type @'
@@ -91,6 +119,19 @@ public static class PrismGlassIsolatedHost {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowTextW(IntPtr window, StringBuilder text, int capacity);
  [DllImport("user32.dll",SetLastError=true)] static extern bool PostMessageW(IntPtr window, uint message, IntPtr wp, IntPtr lp);
  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool CreateProcessW(string app, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, bool inherit, uint flags, IntPtr environment, string cwd, ref STARTUP startup, out CHILD child);
+ // Own the launcher and every child before anything begins execution.
+ [StructLayout(LayoutKind.Sequential)] struct BasicLimits {
+  public long processTime, jobTime; public uint flags; public UIntPtr minWorkingSet,maxWorkingSet;
+  public uint active; public UIntPtr affinity; public uint priority,scheduling;
+ }
+ [StructLayout(LayoutKind.Sequential)] struct IoCounts { public ulong reads,writes,other,readBytes,writtenBytes,otherBytes; }
+ [StructLayout(LayoutKind.Sequential)] struct ExtendedLimits {
+  public BasicLimits basic; public IoCounts io; public UIntPtr processMemory,jobMemory,peakProcess,peakJob;
+ }
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr CreateJobObjectW(IntPtr attributes,string name);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job,int info,ref ExtendedLimits limits,uint bytes);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
  [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetHandleInformation(IntPtr handle, uint mask, uint value);
  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out uint result);
@@ -190,6 +231,9 @@ public static class PrismGlassIsolatedHost {
  public static uint Run(string app, string name, string profile, string log, string link, bool reduced, bool systemWallpaper) {
   return RunCore(app, name, profile, log, link, reduced, systemWallpaper, null, 0, null, 0);
  }
+ public static uint RunPackagedPreview(string app,string name,string profile,string log) {
+  return RunCore(app,name,profile,log,"",true,false,null,0,null,0,null,true,true);
+ }
  public static StartupObservation Measure(string app, string name, string profile, string log, bool reduced, bool systemWallpaper, int screens) {
   var result = new StartupObservation();
   result.ExitCode = RunCore(app, name, profile, log, "", reduced, systemWallpaper, result, screens, null, 0);
@@ -258,21 +302,33 @@ public static class PrismGlassIsolatedHost {
  }
  static uint RunCore(string app, string name, string profile, string log, string link,
    bool reduced, bool systemWallpaper, StartupObservation observation, int screens, IdleObservation idle, int idleSeconds,
-   Action<IntPtr, uint> inspect = null, bool internalOnly = true) {
+   Action<IntPtr, uint> inspect = null, bool internalOnly = true, bool previewOnly = false) {
   var desktop=CreateDesktopW(name,IntPtr.Zero,IntPtr.Zero,0,0xc3,IntPtr.Zero);
   if (desktop==IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(),"CreateDesktopW");
   CHILD child=default;
+  IntPtr job=IntPtr.Zero;
   try {
+   if (previewOnly) {
+    job=CreateJobObjectW(IntPtr.Zero,null);
+    if(job==IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(),"CreateJobObjectW");
+    var limits=new ExtendedLimits();limits.basic.flags=0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if(!SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf<ExtendedLimits>()))
+     throw new Win32Exception(Marshal.GetLastWin32Error(),"SetInformationJobObject");
+   }
    using (var file=new FileStream(log,FileMode.Create,FileAccess.Write,FileShare.ReadWrite)) {
     var stream=file.SafeFileHandle.DangerousGetHandle();
     if (!SetHandleInformation(stream,1,1)) throw new Win32Exception(Marshal.GetLastWin32Error(),"SetHandleInformation");
     var info=new STARTUP{size=(uint)Marshal.SizeOf<STARTUP>(),desktop=name,flags=0x100,output=stream,error=stream};
-    var mode=inspect!=null?(internalOnly?"--monitor internal ":""):idle==null?"--verify-host ":"";
+    var mode=previewOnly?"--verify-window ":inspect!=null?(internalOnly?"--monitor internal ":""):idle==null?"--verify-host ":"";
     var args=new StringBuilder("\""+app+"\" "+mode+"--data-dir \""+profile+"\""+
       (string.IsNullOrEmpty(link)?"":" --verify-shortcut \""+link+"\"")+
       (reduced?" --reduced-motion":"")+(systemWallpaper?"":" --fixture-wallpaper"));
     var request = Stopwatch.GetTimestamp();
-    if (!CreateProcessW(app,args,IntPtr.Zero,IntPtr.Zero,true,0x08000000,IntPtr.Zero,Path.GetDirectoryName(app),ref info,out child)) throw new Win32Exception(Marshal.GetLastWin32Error(),"CreateProcessW");
+    if (!CreateProcessW(app,args,IntPtr.Zero,IntPtr.Zero,true,previewOnly?0x08000004u:0x08000000u,IntPtr.Zero,Path.GetDirectoryName(app),ref info,out child)) throw new Win32Exception(Marshal.GetLastWin32Error(),"CreateProcessW");
+    if(previewOnly) {
+     if(!AssignProcessToJobObject(job,child.process)) throw new Win32Exception(Marshal.GetLastWin32Error(),"AssignProcessToJobObject");
+     if(ResumeThread(child.thread)==uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error(),"ResumeThread");
+    }
     Console.WriteLine("PrismGlassDesktopStarted " + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + " " + child.processId);
     Console.Out.Flush();
     if (observation != null) ObserveStartup(desktop, child, request, screens, observation);
@@ -302,6 +358,7 @@ public static class PrismGlassIsolatedHost {
    }
    throw;
   } finally {
+   if (job!=IntPtr.Zero) CloseHandle(job);
    if (child.thread!=IntPtr.Zero) CloseHandle(child.thread);
    if (child.process!=IntPtr.Zero) CloseHandle(child.process);
    CloseDesktop(desktop);
@@ -311,6 +368,14 @@ public static class PrismGlassIsolatedHost {
 '@
 }
 try {
+ if ($PackagedPreview) {
+  if ([IO.Path]::GetFileName($exe) -cne 'prismglass-desktop-launcher.exe') {throw 'Use the intact Desktop package launcher'}
+  $previewLog=Join-Path $fixture 'synthetic-preview.log'
+  $result=[PrismGlassIsolatedHost]::RunPackagedPreview($exe,('PrismGlassPreview-'+$suffix),$profile,$previewLog)
+  $lines=@(Get-Content -LiteralPath $previewLog -Encoding utf8)
+  Get-PackagedPreviewReceipt $result $lines
+  return
+ }
  if ($PresentationSubmissions) {
   . (Join-Path $PSScriptRoot 'IsolatedPresentationFixture.ps1')
   return

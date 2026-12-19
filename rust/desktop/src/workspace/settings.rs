@@ -1,30 +1,71 @@
 use super::*;
 use crate::{
     appearance::Appearance,
-    desktop::{DockSettings, choose_file},
-    dock::Edge,
+    desktop::DockSettings,
+    host::DockSave,
+    monitor_preferences::{self, Choices},
+    settings_file::FileEdit,
     weather,
 };
 use prismglass_weather::{Place, WeatherClient};
-use prismglass_widgets::{WidgetKind, widget_settings};
+use prismglass_widgets::{PhotoChange, PhotoResult, WidgetKind, WidgetSettings, choose_widget_photos, widget_settings};
 use std::{fs, sync::mpsc, thread};
 
+fn monitor_name(index: usize, screen: &Screen) -> String {
+    let b = screen.display.bounds;
+    format!("显示器 {} · {} × {}", index + 1, b.right - b.left, b.bottom - b.top)
+}
+
+fn choices(saved: &Value, dock: &DockSettings) -> Choices {
+    Choices::from_saved(saved, dock.enabled, dock.top_bar, dock.edge, dock.edge_offset)
+}
+
 fn monitor_snapshot(host: &Host<'_>) -> Value {
-    let rows = host.screens.iter().enumerate().map(|(index, screen)| {
+    let sidebars = &host.appearance.data["sidebars"];
+    let mut rows = Vec::new();
+    for (index, screen) in host.screens.iter().enumerate() {
         let d = &screen.display;
-        let saved = &host.appearance.data["sidebars"][&d.id];
-        let [left, right, ..] = host.appearance.sides(&d.id);
-        let dock = &screen.settings;
-        let enabled = saved["enabled"].as_bool().unwrap_or(true);
-        let option = |key: &str, fallback: bool| if enabled { fallback } else { saved[key].as_bool().unwrap_or(true) };
-        json!({"id":d.id,"name":format!("显示器 {} · {} × {}",index+1,d.bounds.right-d.bounds.left,d.bounds.bottom-d.bounds.top),
-            "primary":d.primary, "connected":true,"enabled":enabled,
-            "top":option("top", dock.top_bar),"left":option("left",left),"right":option("right",right),
-            "dock":option("dock",dock.enabled),"dockOffset":dock.edge_offset,
-            "edge":match dock.edge { Edge::Bottom=>"bottom", Edge::Left=>"left", Edge::Right=>"right" }})
-    }).collect::<Vec<_>>();
+        let mut row = choices(&sidebars[&d.id], &screen.settings).row(&d.id, &monitor_name(index, screen));
+        row["connected"] = json!(true);
+        row["primary"] = json!(d.primary);
+        row["bounds"] = json!({"x":d.bounds.left,"y":d.bounds.top,"width":d.bounds.right-d.bounds.left,
+            "height":d.bounds.bottom-d.bounds.top});
+        rows.push(row);
+    }
+    // An explicit internal-only session does not claim that deliberately
+    // excluded hardware has been disconnected.
+    if !host.internal_only {
+        for id in monitor_preferences::saved_ids(&host.data_root, sidebars) {
+            if host.screens.iter().any(|screen| screen.display.id == id) {
+                continue;
+            }
+            let saved = &sidebars[&id];
+            let name = saved["lastKnownName"].as_str().filter(|s| !s.is_empty())
+                .unwrap_or("未连接的显示器");
+            let result = load_offline_dock(&host.data_root, &id);
+            let mut row = choices(saved, &result.as_ref().cloned().unwrap_or_default()).row(&id, name);
+            if result.is_err() {
+                row["editable"] = json!(false);
+            }
+            rows.push(row);
+        }
+    }
     Value::Array(rows)
 }
+
+fn load_offline_dock(root: &std::path::Path, id: &str) -> Result<DockSettings> {
+    // Keep malformed/nonregular files intact even when appearance knows the ID.
+    let path = monitor_preferences::dock_file(root, id);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() || meta.len() > monitor_preferences::DOCK_LIMIT => {
+            return Err("离线显示器的 Dock 设置异常，未覆盖原文件".into());
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    DockSettings::load(root, id)
+}
+
 
 fn value_names(values: &Value) -> Result<Vec<WidgetKind>> {
     let names: Vec<WidgetKind> = serde_json::from_value(values.clone())?;
@@ -103,11 +144,13 @@ impl Workspace {
             }
             Err(error) => data["photoError"] = json!(error.to_string()),
         }
-        data["photoBusy"] = json!(false);
-        if force || data != self.last_snapshot {
-            self.browser
-                .send(json!({"type":"settings","snapshot":data}))?;
-            self.last_snapshot = data;
+        data["photoBusy"] = json!(self.photo_change.is_some());
+        let changed = self.settings_revision.record(data);
+        if force || changed {
+            let mut snapshot = self.settings_revision.published().clone();
+            snapshot["settingsProtocol"] = json!(1);
+            snapshot["revision"] = json!(self.settings_revision.value());
+            self.browser.send(json!({"type":"settings","snapshot":snapshot}))?;
             self.publish_runtime(host)?;
         }
         Ok(())
@@ -123,12 +166,66 @@ impl Workspace {
         self.browser.send(json!({"type":"runtime","value":{"monitors":screens,"hotkeyError":host.launcher_hotkey.error,"glassError":self.live.error}}))
     }
 
-    pub(super) fn apply(
+    pub(super) fn apply_from_workbench(
+        &mut self,
+        host: &mut Host<'_>,
+        index: usize,
+        msg: &Value,
+    ) -> Result<()> {
+        let request = msg["settingsRequest"].as_u64()
+            .filter(|request| (1..=(1_u64 << 53) - 1).contains(request))
+            .ok_or("缺少设置保存请求标识")?;
+        let mut conflict = false;
+        let result = (|| -> Result<Option<String>> {
+            // Refresh actual owners before comparing; periodic UI messages do not
+            // guarantee that the most recently displayed revision is still current.
+            self.snapshot(host, index, false)?;
+            if !self.settings_revision.matches(&msg["revision"]) {
+                conflict = true;
+                return Err("设置已在其他入口更新，请检查后再保存；未保存的编辑仍保留。".into());
+            }
+            let Some(changes) = msg["changes"].as_object().filter(|c| !c.is_empty()) else {
+                return Err("设置内容无效".into());
+            };
+            let expected_widgets = if changes.keys().any(|key| matches!(key.as_str(),
+                "desktopWidgets" | "autoHideWidgets" | "layoutLocked"))
+            {
+                let published = self.settings_revision.published();
+                Some(WidgetSettings {
+                    visible: value_names(&published["desktopWidgets"])?,
+                    auto_hide: value_names(&published["autoHideWidgets"])?,
+                    layout_locked: published["layoutLocked"].as_bool().ok_or("组件设置尚未读取")?,
+                    photos: Vec::new(),
+                })
+            } else {
+                None
+            };
+            self.apply(host, index, &msg["changes"], expected_widgets)
+        })();
+        // Snapshot precedes the matched acknowledgement, including on failure.
+        // Do not send a success if the newest authoritative state couldn't be read.
+        let refresh = self.snapshot(host, index, true);
+        let result = result.and_then(|warning| refresh.map(|()| warning));
+        let revision = self.settings_revision.value();
+        let response = match result {
+            Ok(warning) => json!({"type":"saved","scope":"settings","settingsRequest":request,
+                "revision":revision,"message":warning.unwrap_or_else(|| "已保存".into())}),
+            Err(error) => {
+                conflict |= error.downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
+                json!({"type":"error","scope":"settings","settingsRequest":request,"revision":revision,"conflict":conflict,"message":error.to_string()})
+            }
+        };
+        self.browser.send(response)
+    }
+
+    fn apply(
         &mut self,
         host: &mut Host<'_>,
         index: usize,
         changes: &Value,
-    ) -> Result<()> {
+        expected_widgets: Option<WidgetSettings>,
+    ) -> Result<Option<String>> {
         let changes = changes.as_object().ok_or("设置内容无效")?;
         let mut data = host.appearance.data.clone();
         let mut docks = host
@@ -137,6 +234,7 @@ impl Workspace {
             .map(|screen| screen.settings.clone())
             .collect::<Vec<_>>();
         let display = &host.screens[index].display.id;
+        let mut offline_docks = Vec::new();
         let mut visible = None;
         let mut auto_hide = None;
         let mut lock = None;
@@ -149,7 +247,7 @@ impl Workspace {
                     .ok_or("数值超出范围")
             };
             match key.as_str() {
-                "monitors" => update_monitors(host, value, &mut data, &mut docks)?,
+                "monitors" => offline_docks = update_monitors(host, value, &mut data, &mut docks)?,
                 "desktopWidgets" => visible = Some(value_names(value)?),
                 "autoHideWidgets" => auto_hide = Some(value_names(value)?),
                 "layoutLocked" => {
@@ -220,36 +318,67 @@ impl Workspace {
             .iter()
             .map(|s| s.settings.clone())
             .collect::<Vec<_>>();
+        let mut appearance = edit_appearance_file(&host.data_root, &host.appearance, &next)?;
+        let mut live_edits = Vec::new();
+        for (i, dock) in docks.into_iter().enumerate() {
+            if dock != old_docks[i] {
+                let id = &host.screens[i].display.id;
+                let file = dock.guarded_edit(&host.data_root, id, &old_docks[i])?;
+                live_edits.push((i, dock, file));
+            }
+        }
         let old_key = host.launcher_hotkey.current.clone();
         if let Some(key) = changes.get("hotkey") {
             host.launcher_hotkey
                 .bind(host.owner.0, key.as_str().unwrap())?;
         }
         let save = (|| -> Result<()> {
-            for (i, dock) in docks.into_iter().enumerate() {
-                if dock != old_docks[i] {
-                    host.update_dock(i, dock)?;
+            for (index, dock, file) in &mut live_edits {
+                host.update_dock_with(*index, dock.clone(), DockSave::Guarded(file))?;
+                if !file.was_written() {
+                    return Err("当前显示状态无法保存 Dock 设置；请退出全屏后重试。".into());
                 }
             }
-            next.save(&host.data_root)?;
+            for file in &mut offline_docks {
+                file.save()?;
+            }
+            appearance.save()?;
             if visible.is_some() || auto_hide.is_some() || lock.is_some() {
                 host.tools
                     .widgets_handle(host.owner.0, &host.data_root)?
-                    .apply_settings(visible, auto_hide, lock)?;
-                host.tools
-                    .sync_widgets(&host.data_root, host.theme, host.reduced)?;
+                    .apply_settings_if_current(
+                        expected_widgets.ok_or("缺少已检查的组件设置")?, visible, auto_hide, lock
+                    )?;
             }
             Ok(())
         })();
         if let Err(error) = save {
-            for (i, dock) in old_docks.into_iter().enumerate() {
-                if host.screens[i].settings != dock {
-                    let _ = host.update_dock(i, dock);
+            let mut rollback_failed = appearance.rollback().is_err();
+            for file in offline_docks.iter_mut().rev() {
+                if let Err(rollback) = file.rollback() {
+                    eprintln!("Could not roll back offline display preferences: {rollback}");
+                    rollback_failed = true;
                 }
             }
-            let _ = host.launcher_hotkey.bind(host.owner.0, &old_key);
-            let _ = host.appearance.save(&host.data_root);
-            return Err(error);
+            for (index, _, file) in live_edits.iter_mut().rev() {
+                let i = *index;
+                if let Err(rollback) = file.rollback() {
+                    eprintln!("Could not roll back connected display preferences: {rollback}");
+                    rollback_failed = true;
+                } else if host.screens[i].settings != old_docks[i] {
+                    // The exact original bytes are already restored. Do not re-save.
+                    rollback_failed |= host.update_dock_with(i, old_docks[i].clone(), DockSave::Keep).is_err()
+                        || host.screens[i].settings != old_docks[i];
+                }
+            }
+            if changes.contains_key("hotkey") {
+                rollback_failed |= host.launcher_hotkey.bind(host.owner.0, &old_key).is_err();
+            }
+            return if rollback_failed {
+                Err(format!("{error}；部分已写入的设置无法自动回退，请重开核对").into())
+            } else {
+                Err(error)
+            };
         }
         host.appearance = next;
         for screen in &mut host.screens {
@@ -263,49 +392,96 @@ impl Workspace {
             }
         }
         host.next_side_read = Instant::now();
-        host.sync_motion()?;
-        if change_theme {
-            host.action(index, Action::Theme)?;
-        }
-        host.tools.configure_stage(&host.appearance.data)?;
-        if changes.contains_key("stageManager") && host.appearance.data["stageManager"] == true {
-            host.command(index, 8)?;
-        }
-        host.timer.schedule(host.owner.0, 1)
+        // Do not invite a duplicate save if a post-commit display refresh fails.
+        let visual = (|| -> Result<()> {
+            if changes.keys().any(|key| matches!(key.as_str(),
+                "desktopWidgets" | "autoHideWidgets" | "layoutLocked"))
+            {
+                host.tools.sync_widgets(&host.data_root, host.theme, host.reduced)?;
+            }
+            host.sync_motion()?;
+            if change_theme {
+                host.apply_theme(host.appearance.theme(), false)?;
+            }
+            host.tools.configure_stage(&host.appearance.data)?;
+            if changes.contains_key("stageManager") && host.appearance.data["stageManager"] == true {
+                host.command(index, 8)?;
+            }
+            host.timer.schedule(host.owner.0, 1)
+        })();
+        Ok(visual.err().map(|error| format!("已保存；部分界面未能刷新：{error}")))
     }
 
     pub(super) fn photos(&mut self, host: &mut Host<'_>, index: usize, msg: &Value) -> Result<()> {
-        let current = widget_settings(&host.data_root.join("widgets"))?;
-        let slot = if msg["command"] == "add" {
-            WidgetKind::PHOTOS
-                .into_iter()
-                .find(|kind| !current.photos.iter().any(|(k, _)| k == kind))
-                .ok_or("照片已满")?
-        } else {
-            let kind: WidgetKind = serde_json::from_value(msg["id"].clone())?;
-            if !current.photos.iter().any(|(k, _)| *k == kind) {
-                return Err("照片已移除".into());
-            }
-            kind
-        };
-        let widgets = host.tools.widgets_handle(host.owner.0, &host.data_root)?;
-        match msg["command"].as_str() {
-            Some("add" | "replace") => {
-                if let Some(path) = choose_file(
-                    self.browser.hwnd,
-                    w!("图片\0*.png;*.jpg;*.jpeg;*.bmp;*.webp\0"),
-                    w!("选择照片"),
-                )? {
-                    widgets.import_photo(slot, path)?;
-                    if msg["command"] == "add" {
-                        widgets.show_widget(slot)?;
-                    }
-                }
-            }
-            Some("remove") => widgets.remove_photo(slot)?,
-            _ => return Err("照片操作不可用".into()),
+        if self.photo_change.is_some() {
+            return Ok(());
         }
-        self.snapshot(host, index, true)
+        let begin = (|| -> Result<Option<(mpsc::Receiver<PhotoResult>, &'static str)>> {
+            let current = widget_settings(&host.data_root.join("widgets"))?;
+            let existing = || -> Result<WidgetKind> {
+                let kind: WidgetKind = serde_json::from_value(msg["id"].clone())?;
+                if !current.photos.iter().any(|(slot, _)| *slot == kind) {
+                    return Err("照片已移除".into());
+                }
+                Ok(kind)
+            };
+            let (change, success) = match msg["command"].as_str() {
+                Some("add") => {
+                    let available = WidgetKind::PHOTOS.len() - current.photos.len();
+                    if available == 0 {
+                        return Err("最多可添加 6 张独立照片，请先移除一张。".into());
+                    }
+                    let paths = choose_widget_photos(self.browser.hwnd, true)?;
+                    if paths.is_empty() {
+                        return Ok(None);
+                    }
+                    if paths.len() > available {
+                        return Err(format!("还可添加 {available} 张照片，请减少选择数量。未添加任何照片。").into());
+                    }
+                    (PhotoChange::Add(paths), "照片已添加，可在桌面分别拖动摆放")
+                }
+                Some("replace") => {
+                    let kind = existing()?;
+                    let Some(path) = choose_widget_photos(self.browser.hwnd, false)?.into_iter().next() else {
+                        return Ok(None);
+                    };
+                    (PhotoChange::Replace(kind, path), "照片已更换")
+                }
+                Some("remove") => (PhotoChange::Remove(existing()?), "照片卡已移除，原图未改动"),
+                _ => return Err("照片操作不可用".into()),
+            };
+            let widgets = host.tools.widgets_handle(host.owner.0, &host.data_root)?;
+            Ok(Some((widgets.change_photos(change)?, success)))
+        })();
+        // On cancel or a synchronous validation error, publish busy=false
+        // so the WebView clears its pending local command.
+        let error = match begin {
+            Ok(pending) => {
+                self.photo_change = pending;
+                None
+            }
+            Err(error) => Some(error),
+        };
+        self.snapshot(host, index, true)?;
+        error.map_or(Ok(()), Err)
+    }
+
+    pub(super) fn poll_photos(&mut self, host: &Host<'_>, index: usize) -> Result<()> {
+        let Some((pending, message)) = &self.photo_change else {
+            return Ok(());
+        };
+        let photo = match pending.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return Ok(()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("照片操作未确认，请刷新照片列表核对")),
+        };
+        let success = *message;
+        self.photo_change = None;
+        self.snapshot(host, index, true)?;
+        self.browser.send(match photo {
+            Ok(warning) => json!({"type":"saved","scope":"photos","message":warning.as_deref().unwrap_or(success)}),
+            Err(e) => json!({"type":"error","scope":"photos","message":e.to_string()}),
+        })
     }
 
     pub(super) fn publish_weather(&self, host: &Host<'_>) -> Result<()> {
@@ -338,38 +514,61 @@ impl Workspace {
     }
 }
 
+fn edit_appearance_file(
+    root: &std::path::Path, in_memory: &Appearance, next: &Appearance,
+) -> Result<FileEdit> {
+    let edit = FileEdit::capture(root.join("appearance.json"), crate::appearance_file::LIMIT as u64,
+        crate::appearance_file::encode(&next.data)?)?;
+    let current = match edit.previous() {
+        Some(bytes) => crate::appearance_file::decode(bytes)?,
+        None => json!({}),
+    };
+    if current != in_memory.data {
+        return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock,
+            "磁盘上的外观设置已更新，原文件保留；请重启应用后检查再保存。").into());
+    }
+    Ok(edit)
+}
+
 fn update_monitors(
     host: &Host<'_>,
     value: &Value,
     data: &mut Value,
     docks: &mut [DockSettings],
-) -> Result<()> {
-    for row in value.as_array().ok_or("缺少屏幕列表")? {
+) -> Result<Vec<FileEdit>> {
+    let mut offline = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let known = monitor_preferences::saved_ids(&host.data_root, &data["sidebars"]);
+    let rows = value.as_array().filter(|rows| rows.len() <= 64).ok_or("无效的屏幕列表")?;
+    for row in rows.iter().filter(|row| row.get("edits").is_some()) {
         let id = row["id"].as_str().ok_or("缺少屏幕标识")?;
-        let index = host
-            .screens
-            .iter()
-            .position(|s| s.display.id == id)
-            .ok_or("显示器已断开，请重试")?;
-        let saved = &mut data["sidebars"][id];
-        for key in ["enabled", "top", "left", "right", "dock"] {
-            saved[key] = json!(row[key].as_bool().ok_or("显示器开关无效")?);
-        }
-        let dock = &mut docks[index];
-        dock.enabled = row["enabled"] == true && row["dock"] == true;
-        dock.top_bar = row["enabled"] == true && row["top"] == true;
-        dock.edge_offset = row["dockOffset"]
-            .as_u64()
-            .filter(|v| *v <= 200)
-            .ok_or("Dock 边距超出范围")? as u32;
-        dock.edge = match row["edge"].as_str() {
-            Some("bottom") => Edge::Bottom,
-            Some("left") => Edge::Left,
-            Some("right") => Edge::Right,
-            _ => return Err("Dock 停靠位置无效".into()),
+        if !seen.insert(id) { return Err("重复的显示器更改".into()); }
+        let live = host.screens.iter().position(|screen| screen.display.id == id);
+        let old = if let Some(index) = live {
+            docks[index].clone()
+        } else if !host.internal_only && known.contains(id) {
+            load_offline_dock(&host.data_root, id)?
+        } else {
+            return Err("无法核对离线显示器，请重新连接后重试".into());
         };
+        let before = choices(&data["sidebars"][id], &old);
+        let after = before.apply(row)?;
+        if before == after { continue; }
+        let saved = &mut data["sidebars"][id];
+        after.record(saved);
+        let mut next = old.clone();
+        next.enabled = after.enabled && after.dock;
+        next.top_bar = after.enabled && after.top;
+        next.edge = after.edge;
+        next.edge_offset = after.offset;
+        if let Some(index) = live {
+            saved["lastKnownName"] = json!(monitor_name(index, &host.screens[index]));
+            docks[index] = next;
+        } else if next != old {
+            offline.push(next.guarded_edit(&host.data_root, id, &old)?);
+        }
     }
-    Ok(())
+    Ok(offline)
 }
 
 type SearchReply = std::result::Result<(Vec<Place>, bool), String>;
@@ -430,5 +629,81 @@ impl Search {
             Err(error) => (!self.results.is_empty(), error),
         };
         browser.send(json!({"type":"weather-results","request":self.request,"places":self.results,"more":more,"error":error}))
+    }
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+    use crate::dock::Edge;
+
+    #[test]
+    fn workbench_rejects_disk_settings_changed_by_a_second_writer() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let owner = Appearance::load(root)?;
+        let desired = Appearance::parse(json!({"textScale":105}))?;
+        let mut pending = edit_appearance_file(root, &owner, &desired)?;
+        let newer = Appearance::parse(json!({"textScale":120}))?;
+        newer.save(root)?;
+        let bytes = fs::read(root.join("appearance.json"))?;
+        assert!(pending.save().is_err());
+        assert!(edit_appearance_file(root, &owner, &desired).is_err());
+        assert_eq!(fs::read(root.join("appearance.json"))?, bytes);
+        assert!(edit_appearance_file(root, &Appearance::load(root)?, &desired).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn workbench_dock_edit_cannot_replace_newer_file_when_saving_or_rolling_back() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let live = "connected-fixture";
+        let prior = DockSettings::default();
+        prior.save(root, live)?;
+        let desired = DockSettings { edge_offset: 40, ..prior.clone() };
+        let third = DockSettings { edge_offset: 60, ..prior.clone() };
+        let mut first = desired.guarded_edit(root, live, &prior)?;
+        third.save(root, live)?;
+        assert!(first.save().is_err());
+        assert_eq!(DockSettings::load(root, live)?.edge_offset, 60);
+
+        let mut first = desired.guarded_edit(root, live, &third)?;
+        first.save()?;
+        assert_eq!(DockSettings::load(root, live)?.edge_offset, 40);
+        prior.save(root, live)?;
+        let path = monitor_preferences::dock_file(root, live);
+        let independent = fs::read(&path)?;
+        assert!(first.rollback().is_err());
+        assert_eq!(fs::read(&path)?, independent);
+        assert_eq!(DockSettings::load(root, live)?.edge_offset, prior.edge_offset);
+        Ok(())
+    }
+
+    #[test]
+    fn offline_dock_roundtrip_only_touches_the_target_and_preserves_prior_bytes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        let first = DockSettings { edge: Edge::Left, edge_offset: 20, ..DockSettings::default() };
+        first.save(root, "primary-negative")?;
+        let first_file = monitor_preferences::dock_file(root, "primary-negative");
+        let orig_first = fs::read(first_file.clone())?;
+        let other = DockSettings { edge: Edge::Right, edge_offset: 38, ..DockSettings::default() };
+        other.save(root, "saved-unplugged")?;
+        let file = monitor_preferences::dock_file(root, "saved-unplugged");
+        let prior = fs::read(&file)?;
+        let next = DockSettings { edge: Edge::Bottom, edge_offset: 102, ..load_offline_dock(root,"saved-unplugged")? };
+        let mut change = next.guarded_edit(root, "saved-unplugged", &other)?;
+        change.save()?;
+        let restored = DockSettings::load(root, "saved-unplugged")?;
+        assert_eq!(restored.edge, Edge::Bottom);
+        assert_eq!(restored.edge_offset, 102);
+        assert_eq!(fs::read(&first_file)?, orig_first);
+        change.rollback()?;
+        assert_eq!(fs::read(&file)?, prior);
+        fs::write(&file, b"invalid; don't rewrite")?;
+        assert!(load_offline_dock(root,"saved-unplugged").is_err());
+        assert_eq!(fs::read(&file)?, b"invalid; don't rewrite");
+        Ok(())
     }
 }

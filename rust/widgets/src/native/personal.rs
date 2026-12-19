@@ -21,6 +21,8 @@ const RENAME: usize = 1013;
 const DECOR: usize = 1014;
 const CLAIM: usize = 1015;
 const RESTORE: usize = 1016;
+const EDIT_LINK: usize = 1017;
+const CANCEL_LINK: usize = 1018;
 const LIST: usize = 1020;
 const EMPTY_HINT: usize = 1021;
 const REFRESH_PAGE: u32 = WM_APP + 1;
@@ -86,6 +88,8 @@ pub(super) struct Panel {
     page: Page,
     note: Option<Note>,
     draft: Option<String>,
+    link_edit: Option<(usize, Link)>,
+    rendered_tasks: Vec<(String, bool)>,
     input: HWND,
     second_input: HWND,
     list: HWND,
@@ -99,33 +103,6 @@ pub(super) struct Panel {
 }
 
 impl State {
-    pub(super) fn add_task(&mut self, value: &str) -> io::Result<()> {
-        let title = value.trim().to_owned();
-        if !valid_title(&title) || self.data.tasks.len() >= 50 {
-            return Err(io::Error::other("事项最多 50 条，每条不超过 120 字。"));
-        }
-        self.edit(|data| {
-            data.tasks.push(Task { title, done: false });
-            Ok(())
-        })
-    }
-
-    fn add_link(&mut self, title: &str, url: &str) -> io::Result<()> {
-        let link = Link {
-            title: title.trim().to_owned(),
-            url: url.trim().to_owned(),
-        };
-        if !link.valid() || link.title.encode_utf16().count() > 60 || self.data.links.len() >= 60 {
-            return Err(io::Error::other(
-                "请输入名称和 http / https 地址，最多保存 60 项。",
-            ));
-        }
-        self.edit(|data| {
-            data.links.push(link);
-            Ok(())
-        })
-    }
-
     fn set_date(&mut self, title: &str, date: Option<&str>) -> io::Result<()> {
         let title = title.trim();
         let date = date.map(str::trim);
@@ -229,25 +206,17 @@ impl Host {
                 })?;
                 Page::Tasks
             }
-            SidebarAction::ToggleTask { index, title, done }
-            | SidebarAction::RemoveTask { index, title, done } => {
-                state.edit(|data| {
-                    let task = data
-                        .tasks
-                        .get_mut(index)
-                        .filter(|t| t.title == title && t.done == done)
-                        .ok_or_else(|| io::Error::other("待办已更新，请刷新后重试"))?;
-                    if remove {
-                        data.tasks.remove(index);
-                    } else {
-                        task.done = !done;
-                    }
-                    Ok(())
-                })?;
+            SidebarAction::ToggleTask { index, expected }
+            | SidebarAction::RemoveTask { index, expected } => {
+                state.change_task(index, &expected, remove)?;
                 Page::Tasks
             }
             SidebarAction::AddLink { title, url } => {
                 state.add_link(&title, &url)?;
+                Page::Links
+            }
+            SidebarAction::EditLink { index, previous_title, previous_url, title, url } => {
+                state.edit_link(index, &Link { title: previous_title, url: previous_url }, &title, &url)?;
                 Page::Links
             }
             SidebarAction::OpenLink(title) => {
@@ -337,7 +306,12 @@ impl Panel {
             } else {
                 None
             };
+            let link_edit = self.link_edit.take();
             self.select(page, state)?;
+            if page == Page::Links && link_edit.is_some() {
+                self.link_edit = link_edit;
+                self.link_mode()?;
+            }
             if page != Page::Countdown {
                 set_text(self.input, &draft)?;
             }
@@ -393,6 +367,8 @@ impl Panel {
             body: vec![],
             note: None,
             draft: None,
+            link_edit: None,
+            rendered_tasks: Vec::new(),
             input: HWND::default(),
             second_input: HWND::default(),
             list: HWND::default(),
@@ -495,6 +471,7 @@ impl Panel {
             self.note = Some(note);
         }
         self.page = page;
+        self.link_edit = None;
         for control in self.body.drain(..) {
             let _ = unsafe { DestroyWindow(control.handle) };
         }
@@ -516,10 +493,16 @@ impl Panel {
                 self.input = self.edit_box("", 120, false, (32, 122, 234, 20))?;
                 self.button("添加事项", PRIMARY, (288, 112, 92, 39))?;
                 self.list = self.list_box((29, 177, 342, 317))?;
-                for item in &state.data.tasks {
+                self.rendered_tasks = state
+                    .data
+                    .tasks
+                    .iter()
+                    .map(|item| (item.title.clone(), item.done))
+                    .collect();
+                for (title, done) in &self.rendered_tasks {
                     append(
                         self.list,
-                        &format!("{}    {}", if item.done { "✓" } else { "○" }, item.title),
+                        &format!("{}    {}", if *done { "✓" } else { "○" }, title),
                     );
                 }
                 self.button("切换完成状态", SECONDARY, (20, 520, 177, 39))?;
@@ -551,8 +534,11 @@ impl Panel {
                 for link in &state.data.links {
                     append(self.list, &format!("{}    ·    {}", link.title, link.url));
                 }
-                self.button("打开选中链接", SECONDARY, (20, 475, 177, 39))?;
-                self.button("删除选中链接", REMOVE, (205, 475, 175, 39))?;
+                self.button("打开", SECONDARY, (20, 475, 108, 39))?;
+                self.button("编辑", EDIT_LINK, (139, 475, 122, 39))?;
+                self.button("删除", REMOVE, (272, 475, 108, 39))?;
+                self.button("取消编辑", CANCEL_LINK, (284, 237, 100, 29))?;
+                self.link_mode()?;
                 if let Some(link) = &state.data.removed_link {
                     self.button(
                         &format!("恢复最近移除的链接 · {}", link.title),
@@ -667,6 +653,16 @@ impl Panel {
         }
     }
 
+    fn link_mode(&self) -> io::Result<()> {
+        let editing = self.link_edit.is_some();
+        let primary = unsafe { GetDlgItem(Some(self.hwnd), PRIMARY as i32) }.map_err(error)?;
+        let cancel = unsafe { GetDlgItem(Some(self.hwnd), CANCEL_LINK as i32) }.map_err(error)?;
+        set_text(primary, if editing { "保存修改" } else { "添加链接" })?;
+        unsafe { let _ = ShowWindow(cancel, if editing { SW_SHOWNOACTIVATE } else { SW_HIDE }); }
+        changed(primary);
+        Ok(())
+    }
+
     pub(super) fn command(&mut self, id: usize, state: &mut State) -> io::Result<Update> {
         if let Some(page) = id.checked_sub(TAB).and_then(|index| PAGES.get(index)) {
             self.select(*page, state)?;
@@ -717,14 +713,7 @@ impl Panel {
                 if id == REMOVE && !confirm(self.hwnd, w!("删除选中的事项？")) {
                     return Ok(changed);
                 }
-                state.edit(|data| {
-                    if id == REMOVE {
-                        data.tasks.remove(selected);
-                    } else {
-                        data.tasks[selected].done ^= true;
-                    }
-                    Ok(())
-                })?;
+                state.change_task(selected, &self.rendered_tasks, id == REMOVE)?;
                 changed = Update::Tasks;
             }
             (Page::Countdown, PRIMARY | REMOVE) => {
@@ -735,12 +724,43 @@ impl Panel {
                 changed = Update::Countdown;
             }
             (Page::Links, PRIMARY) => {
-                state.add_link(&text(self.input), &text(self.second_input))?;
+                let title = text(self.input);
+                let url = text(self.second_input);
+                if let Some((index, expected)) = &self.link_edit {
+                    state.edit_link(*index, expected, &title, &url)?;
+                } else {
+                    state.add_link(&title, &url)?;
+                }
+                self.link_edit = None;
+            }
+            (Page::Links, EDIT_LINK) => {
+                if self.link_edit.is_some() {
+                    return self.report("请先保存或取消当前链接修改");
+                }
+                let index = selected(self.list)?;
+                let link = state.data.links.get(index)
+                    .ok_or_else(|| io::Error::other("收藏链接已更新，请重新选择"))?.clone();
+                set_text(self.input, &link.title)?;
+                set_text(self.second_input, &link.url)?;
+                self.link_edit = Some((index, link));
+                self.link_mode()?;
+                unsafe { let _ = SetFocus(Some(self.input)); }
+                return self.report("编辑链接 · 保存后生效");
+            }
+            (Page::Links, CANCEL_LINK) => {
+                self.link_edit = None;
+                set_text(self.input, "")?;
+                set_text(self.second_input, "")?;
+                self.link_mode()?;
+                return self.report("已取消修改");
             }
             (Page::Links, SECONDARY) => {
                 let link = &state.data.links[selected(self.list)?];
                 platform::launch(self.hwnd, &link.url, None)?;
                 return Ok(changed);
+            }
+            (Page::Links, REMOVE | RESTORE) if self.link_edit.is_some() => {
+                return self.report("请先保存或取消当前链接修改");
             }
             (Page::Links, REMOVE) => {
                 let selected = selected(self.list)?;

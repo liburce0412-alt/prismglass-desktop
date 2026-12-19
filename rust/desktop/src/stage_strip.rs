@@ -31,6 +31,10 @@ impl Strip {
         }
     }
 
+    pub(super) fn cancel_gesture(&mut self) {
+        self.gesture = None;
+    }
+
     fn save(&self) -> Result<()> {
         crate::desktop::save_json(&self.file, &serde_json::json!(self.offset))
     }
@@ -74,36 +78,10 @@ impl Strip {
     }
 }
 
-fn available(area: RECT, panel: RECT) -> RECT {
-    let left = (panel.left - 12).clamp(area.left, area.right);
-    let right = (panel.right + 12).clamp(area.left, area.right);
-    let top = (panel.top - 12).clamp(area.top, area.bottom);
-    let bottom = (panel.bottom + 12).clamp(area.top, area.bottom);
-    if left >= right || top >= bottom {
-        return area;
-    }
-    [
-        RECT {
-            right: left,
-            ..area
-        },
-        RECT {
-            left: right,
-            ..area
-        },
-        RECT {
-            bottom: top,
-            ..area
-        },
-        RECT {
-            top: bottom,
-            ..area
-        },
-    ]
-    .into_iter()
-    .rev()
-    .max_by_key(|r| i64::from(r.right - r.left) * i64::from(r.bottom - r.top))
-    .unwrap_or(area)
+fn available(area: RECT, panel: Option<RECT>) -> RECT {
+    let as_array = |v: RECT| [v.left, v.top, v.right, v.bottom];
+    let [left, top, right, bottom] = crate::stage_area::available(as_array(area), panel.map(as_array));
+    RECT { left, top, right, bottom }
 }
 
 fn cursor() -> Result<POINT> {
@@ -120,7 +98,9 @@ impl View {
             return Ok(());
         };
         let resized = strip.place(hwnd, self.work, self.scale, self.group_ids.len())?;
-        self.area = available(self.work, strip.rect);
+        // Restore the whole work area when the strip has no groups and is hidden.
+        let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+        self.area = available(self.work, visible.then_some(strip.rect));
         if resized && !self.group_ids.is_empty() {
             let mut client = RECT::default();
             unsafe {
@@ -139,22 +119,22 @@ impl View {
         let Some(strip) = &mut self.strip else {
             return Ok(());
         };
-        if !force && (strip.scan > now || strip.gesture.is_some() || self.layout_due.is_some()) {
+        if !self.session.open
+            || !force && (strip.scan > now || strip.gesture.is_some() || self.layout_due.is_some())
+        {
             return Ok(());
         }
         strip.scan = now + Duration::from_millis(800);
         self.stage.refresh_membership();
-        let windows = window_candidates(self.work);
-        for item in &windows {
-            if self.stage.group_of(item.hwnd).is_none()
-                && unsafe { GetWindowLongPtrW(item.hwnd, GWL_STYLE) } as u32 & WS_MINIMIZEBOX.0 != 0
-            {
-                // Registration alone never moves a window. Do not let an
-                // unresponsive or elevated window block unrelated groups.
-                let _ = self.stage.merge(&[item.hwnd]);
-            }
-        }
         let front = unsafe { GetForegroundWindow() };
+        let windows = window_candidates(self.work);
+        let known_front = self.stage.group_of(front).is_some()
+            && windows.iter().any(|item| item.hwnd == front);
+        for item in &windows {
+            // Registration alone never moves a window. Do not let an
+            // unresponsive or elevated window block unrelated groups.
+            let _ = self.stage.enroll_singleton(item.hwnd, self.work);
+        }
         let active = self.stage.active_on(self.work);
         let current = self
             .stage
@@ -163,7 +143,8 @@ impl View {
         self.fill(current.or(active));
         self.position_strip(hwnd)?;
         self.thumbnails(hwnd, force)?;
-        if !force && self.edge_until.is_none() && current.is_some() && current != active {
+        let switched = self.session.foreground_switch(front.0 as isize, known_front, force);
+        if switched && self.edge_until.is_none() && current.is_some() && current != active {
             self.activate(hwnd)?;
         }
         Ok(())
@@ -248,10 +229,7 @@ impl View {
         };
         match action {
             Task::Merge(other) => self.merge_groups(hwnd, id, *other),
-            Task::Split(window) => {
-                self.stage.split(&[*window]);
-                self.refresh_strip(hwnd, true)
-            }
+            Task::Split(window) => self.split_selected(hwnd, &[*window]),
             Task::Restore => {
                 self.stage.restore();
                 self.refresh_strip(hwnd, true)
@@ -498,7 +476,7 @@ mod tests {
             bottom: 560,
         };
         assert_eq!(
-            available(work, strip),
+            available(work, Some(strip)),
             RECT {
                 left: -1658,
                 ..work
@@ -510,7 +488,7 @@ mod tests {
             ..strip
         };
         assert_eq!(
-            available(work, other_side),
+            available(work, Some(other_side)),
             RECT {
                 right: -264,
                 ..work

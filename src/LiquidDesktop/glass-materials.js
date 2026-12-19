@@ -59,10 +59,13 @@
     Object.keys(base).forEach(function (field) { result[field] = base[field]; });
     var row = parameters(custom ? custom.parameters : record(overrides) && owns.call(overrides, baseKey) ? overrides[baseKey] : null);
     Object.keys(row).forEach(function (field) { result[field] = row[field]; if (row[field] !== base[field]) changed = true; });
+    if (custom && custom.model === 'serpantinum') result.model = 'serpantinum';
+    // A model choice changes the optics even if every numeric slider still
+    // matches classic I. Plain I and its unedited aliases retain the old path.
+    changed = changed || result.model !== base.model;
     result.key = custom ? custom.id : baseKey; result.baseKey = baseKey; result.customized = changed; result.legacy = baseKey === 'I' && !changed;
     if (result.tintMin > result.tintMax) { var lower = result.tintMax; result.tintMax = result.tintMin; result.tintMin = lower; }
     if (custom && typeof custom.name === 'string' && custom.name.trim()) result.name = custom.name.trim().slice(0, 48);
-    if (custom && custom.model === 'serpantinum') result.model = 'serpantinum';
     result.tint = [result.tintR, result.tintG, result.tintB, result.tintOpacity];
     return result;
   }
@@ -81,7 +84,17 @@ vec3 pgTextSurface(vec3 c,vec2 at,vec2 extent,float depthDip,float spread,float 
   if(night>.5)return mix(c,vec3(.04,.074,.13),face*clamp((y-(.16+.225*y))/max(y-.073,.01),.065,.72));
   return mix(c,vec3(.953,.975,1.),face*clamp((.65+.255*y-y)/max(.98-y,.01),.055,.74));
 }`;
+  // Preset data crosses a JSON bridge; object property order is not an edit.
+  function sameSettings(a, b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+    var keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(function (key) {
+      return owns.call(b, key) && sameSettings(a[key], b[key]);
+    });
+  }
   Object.defineProperties(materials, {
+    sameSettings: { value: sameSettings },
     ranges: { value: ranges }, resolve: { value: resolve }, normalizeOverrides: { value: normalizeOverrides },
     textSurfaceShader: { value: textSurfaceShader }
   });

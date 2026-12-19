@@ -121,11 +121,20 @@
     else if (target.kind === 'folder') emit('move', { id, target: target.id });
     else emit('reorder', { id, target: target.id });
   }
+  function publishDeferred() {
+    // Dialog and drop handlers close their surface before posting the action.
+    // Keep that action tied to the snapshot the user saw; changing to a newer
+    // revision in the middle of its click would defeat the host's stale guard.
+    if (deferredSnapshot) queueMicrotask(() => {
+      if (modal || dragging || !deferredSnapshot) return;
+      snapshot = deferredSnapshot; deferredSnapshot = null; render();
+    });
+  }
   function finishDrag(cancelled) {
     if (!dragging) return;
-    emit('dragEnd', { id: dragging.id, token: dragging.token, cancelled: !!cancelled }); dragging = null; clearHover(); clearEdge(); root.classList.remove('apps-dragging'); root.querySelectorAll('.dragging').forEach(n => n.classList.remove('dragging')); status.textContent = snapshot.error || ''; interaction(); if (deferredSnapshot) { snapshot = deferredSnapshot; deferredSnapshot = null; render(); }
+    emit('dragEnd', { id: dragging.id, token: dragging.token, cancelled: !!cancelled }); dragging = null; clearHover(); clearEdge(); root.classList.remove('apps-dragging'); root.querySelectorAll('.dragging').forEach(n => n.classList.remove('dragging')); status.textContent = snapshot.error || ''; interaction(); publishDeferred();
   }
-  function closeDialog() { if (!modal) return false; modal.remove(); modal = null; if (modalReturn && modalReturn.isConnected) modalReturn.focus(); interaction(); return true; }
+  function closeDialog() { if (!modal) return false; modal.remove(); modal = null; if (modalReturn && modalReturn.isConnected) modalReturn.focus(); interaction(); publishDeferred(); return true; }
   function dialog(title) {
     closeDialog(); modalReturn = document.activeElement;
     modal = el('div', 'apps-dialog-shade'); const panel = el('div', 'apps-dialog'); panel.dataset.glassSurface = 'AppDialog'; panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-modal', 'true'); panel.setAttribute('aria-label', title); panel.append(el('h3', '', title)); modal.append(panel); root.append(modal); interaction();
@@ -203,5 +212,5 @@
     const resize = resizeGrid = () => { if (!root.clientWidth || dragging) return; const cols = configuredColumns || Math.max(2, Math.floor(grid.clientWidth / 112)), rows = Math.max(2, Math.min(4, Math.floor((root.clientHeight - 205) / 112))), next = cols * rows; grid.style.setProperty('--apps-columns', cols); if (next !== size) { const first = page * size; size = next; page = Math.floor(first / size); render(); } };
     if (window.ResizeObserver) new ResizeObserver(resize).observe(root); render(); resize();
   }
-  window.PrismApps = { init, update(value) { const next = Object.assign({ entries: [], categories: [], folders: [] }, value || {}); if (dragging) { deferredSnapshot = next; return; } snapshot = next; render(); }, configure(value) { configuredColumns = value && Number(value.columns) >= 3 && Number(value.columns) <= 10 ? Math.round(Number(value.columns)) : 0; if (root) root.classList.toggle('apps-hide-labels', !!value && value.showLabels === false); if (resizeGrid) resizeGrid(); }, focus() { if (search) { clearTimeout(timer); timer = null; const next = search.value.trim().toLowerCase(); if (next !== query) { query = next; page = 0; render(); } search.focus(); search.select(); } }, cancel, suspend() { clearTimeout(timer); timer = null; finishDrag(true); closeDialog(); }, rank };
+  window.PrismApps = { init, update(value) { const next = Object.assign({ entries: [], categories: [], folders: [] }, value || {}); if (dragging || modal) { deferredSnapshot = next; return; } deferredSnapshot = null; snapshot = next; render(); }, configure(value) { configuredColumns = value && Number(value.columns) >= 3 && Number(value.columns) <= 10 ? Math.round(Number(value.columns)) : 0; if (root) root.classList.toggle('apps-hide-labels', !!value && value.showLabels === false); if (resizeGrid) resizeGrid(); }, focus() { if (search) { clearTimeout(timer); timer = null; const next = search.value.trim().toLowerCase(); if (next !== query) { query = next; page = 0; render(); } search.focus(); search.select(); } }, cancel, suspend() { clearTimeout(timer); timer = null; finishDrag(true); closeDialog(); }, rank };
 }());

@@ -181,8 +181,17 @@ pub(super) fn arrange(
     members: &[HWND],
     options: Options,
 ) -> std::result::Result<Vec<RECT>, &'static str> {
+    arrange_from(work, members, options, None)
+}
+
+pub(super) fn arrange_from(
+    work: RECT,
+    members: &[HWND],
+    options: Options,
+    standalone: Option<WINDOWPLACEMENT>,
+) -> std::result::Result<Vec<RECT>, &'static str> {
     let single = members.len() == 1;
-    if single && options.remember || !single && options.layout == Layout::Preserve {
+    if single && options.remember && standalone.is_none() || !single && options.layout == Layout::Preserve {
         return Err("");
     }
     let info = monitor_info(work).ok_or("显示器状态已变化，已保留窗口原位置。")?;
@@ -193,7 +202,7 @@ pub(super) fn arrange(
         .zip(slots)
         .map(|(&hwnd, cell)| {
             let current = placement(hwnd).map_err(|_| "窗口状态已变化，已保留窗口原位置。")?;
-            let mut old = current.rcNormalPosition;
+            let mut old = standalone.unwrap_or(current).rcNormalPosition;
             let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
             let tool =
                 unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0;

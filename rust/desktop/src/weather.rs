@@ -9,9 +9,11 @@ use std::{
 };
 
 use chrono::DateTime;
+#[cfg(test)]
+use prismglass_weather::Source;
 use prismglass_display::chrome;
 use prismglass_weather::{
-    Forecast, Icon, Place, Reading, Source, State, WeatherClient, now_ms, read_cached,
+    Forecast, Icon, Place, Reading, State, WeatherClient, now_ms, read_cached,
 };
 use prismglass_widgets::{Daylight, WeatherSky, WeatherTile};
 use windows::{
@@ -135,28 +137,7 @@ pub(crate) fn sidebar_weather(root: &Path) -> Result<Option<serde_json::Value>> 
         return Ok(None);
     };
     let reading = read_cached(&city, &root.join("weather-cache"));
-    let sample = reading.forecast.as_ref();
-    let code = sample.and_then(|row| {
-        Some(match row.icon {
-            Icon::Clear => 0,
-            Icon::PartlyCloudy => 1,
-            Icon::Cloudy => 2,
-            Icon::Overcast => 3,
-            Icon::Fog => 45,
-            Icon::Rain => 61,
-            Icon::Snow => 71,
-            Icon::Showers => 80,
-            Icon::Thunderstorm => 95,
-            Icon::Unknown => return None,
-        })
-    });
-    Ok(Some(
-        serde_json::json!({"ready":reading.ready, "stale":reading.stale, "location":city.name(),
-        "temp":sample.map(|s|s.temp), "high":sample.and_then(|s|s.high),"low":sample.and_then(|s|s.low),
-        "code":code, "isDay":sample.and_then(|s|s.is_day), "source":sample.map(source_label),
-        "updatedAt":sample.map(|s|s.updated_at), "utcOffsetSeconds":sample.map(|s|s.utc_offset_seconds),
-        "reason":if reading.ready {""} else {status(&reading)}}),
-    ))
+    Ok(Some(reading.sidebar_payload(&city)))
 }
 
 fn daylight(city: &Place, reading: &Reading) -> Option<Daylight> {
@@ -181,18 +162,6 @@ fn daylight(city: &Place, reading: &Reading) -> Option<Daylight> {
         expires_ms,
         utc_offset_seconds: sample.utc_offset_seconds,
     })
-}
-
-fn source_label(sample: &Forecast) -> String {
-    match sample.source {
-        Source::MsnWeather => sample.provider.as_ref().map_or_else(
-            || "微软天气".to_owned(),
-            |provider| format!("微软天气 · {provider}"),
-        ),
-        Source::CmaGrapes => "CMA GRAPES · Open-Meteo".into(),
-        Source::OpenMeteo => "Open-Meteo".into(),
-        Source::SevenTimer => "7Timer! · NOAA GFS".into(),
-    }
 }
 
 fn kind(icon: Icon) -> (WeatherSky, &'static str) {
@@ -227,7 +196,8 @@ fn tile(city: &Place, reading: &Reading) -> WeatherTile {
             State::Expired => "缓存已过期",
             State::Unavailable => "暂无天气数据",
         },
-        source: forecast.map(source_label).unwrap_or_default(),
+        source: forecast.map(Forecast::source_label).unwrap_or_default(),
+        sample_local: forecast.and_then(Forecast::sample_local_label),
         temperature: forecast.map(|sample| sample.temp),
         high: forecast.and_then(|sample| sample.high),
         low: forecast.and_then(|sample| sample.low),
@@ -240,13 +210,7 @@ fn tile(city: &Place, reading: &Reading) -> WeatherTile {
 }
 
 fn status(reading: &Reading) -> &'static str {
-    match reading.state {
-        State::Fresh => "刚更新",
-        State::Aged => "刚取回的较早样本",
-        State::Cached => "来自本机缓存",
-        State::Expired => "缓存已过期",
-        State::Unavailable => "暂无天气数据",
-    }
+    reading.status_label()
 }
 
 fn timestamp(ms: i64, offset: i32) -> String {
@@ -265,7 +229,7 @@ fn summary(city: &Place, reading: &Reading) -> String {
     let Some(sample) = &reading.forecast else {
         return format!("{}\r\n{}", city.name(), state);
     };
-    let source = source_label(sample);
+    let source = sample.source_label();
     let (_, conditions) = kind(sample.icon);
     let conditions = sample.condition_text.as_deref().unwrap_or(conditions);
     let humidity = sample
@@ -571,12 +535,12 @@ impl View {
                     white,
                     false,
                 );
-                label(217, 28, &source_label(sample), 15, white, true);
+                label(217, 28, &sample.source_label(), 15, white, true);
                 let time = |ms| timestamp(ms, sample.utc_offset_seconds);
                 label(
                     250,
                     23,
-                    &format!("观测  {}", time(sample.updated_at)),
+                    &format!("数据时间  {}", time(sample.updated_at)),
                     14,
                     mist,
                     false,
@@ -1543,6 +1507,43 @@ mod tests {
         eprintln!(
             "scoped weather chooser remained hidden without the display, restored the same window and query, and issued no refresh"
         );
+        Ok(())
+    }
+
+    /// Pure Windows-host projections reading an isolated normalized MSN cache.
+    /// Does not start a window, use a screen/device, or make a network request.
+    #[test]
+    fn saved_msn_observation_matches_across_desktop_widget_and_sidebar() -> Result<()> {
+        use serde_json::json;
+        let folder = tempfile::tempdir()?;
+        let root = folder.path();
+        let name = "南昌市 · 江西 · 中国";
+        let where_saved = root.join("weather-location.json");
+        std::fs::write(&where_saved, json!({"name":name, "latitude":28.68396, "longitude":115.85306}).to_string())?;
+        let cache = root.join("weather-cache");
+        std::fs::create_dir(&cache)?;
+        let observed = DateTime::parse_from_rfc3339("2026-11-24T19:42:48+08:00")?.timestamp_millis();
+        let source = json!({"latitude":28.68396,"longitude":115.85306,"unit":"°C",
+            "created":"2026-11-24T19:42:48+08:00","temp":12.0,"feels":10.0,"rh":63.0,
+            "cap":"晴朗","daytime":"n","provider":"中国天气网"});
+        std::fs::write(cache.join("forecast-28.68396-115.85306.json"), json!({
+            "location":name,"fetched_at":observed+132_000,"source":"MSN 天气","body":source.to_string()
+        }).to_string())?;
+        let city = load_place(root)?.expect("saved place");
+        let reading = read_cached(&city, &cache);
+        let desktop = summary(&city, &reading);
+        let (_, widget) = cached_widget_weather(root)?;
+        let widget = widget.expect("saved weather tile");
+        let sidebar = sidebar_weather(root)?.expect("saved sidebar state");
+        assert_eq!(widget.source, "微软天气 · 中国天气网");
+        assert_eq!(widget.sample_local.as_deref(), Some("11-24 19:42"));
+        assert!(desktop.contains(&format!("来源 {}",widget.source)));
+        assert!(desktop.contains("数据 2026-11-24 19:42 +08:00"));
+        assert!(desktop.contains("抓取 2026-11-24 19:45 +08:00"));
+        assert_eq!(sidebar["source"].as_str(), Some(widget.source.as_str()));
+        assert_eq!(sidebar["updatedAt"], observed);
+        assert_eq!(sidebar["ready"], widget.ready);
+        assert_eq!(sidebar["condition"].as_str(), Some(widget.condition.as_str()));
         Ok(())
     }
 

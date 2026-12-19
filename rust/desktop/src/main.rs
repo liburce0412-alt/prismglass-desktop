@@ -2,6 +2,24 @@
 
 mod dock;
 mod startup;
+#[cfg(any(windows, test))]
+mod backdrop_policy;
+#[cfg(any(windows, test))]
+mod backdrop_layout;
+#[cfg(any(windows, test))]
+mod backdrop_refresh;
+#[cfg(any(windows, test))]
+mod appearance_file;
+#[cfg(any(windows, test))]
+mod settings_file;
+#[cfg(any(windows, test))]
+mod settings_revision;
+#[cfg(any(windows, test))]
+mod monitor_preferences;
+#[cfg(any(windows, test))]
+mod recognition_job;
+#[cfg(any(windows, test))]
+mod launcher_hotkey;
 
 #[cfg(windows)]
 mod addons;
@@ -13,8 +31,12 @@ mod app_center;
 mod apps;
 #[cfg(windows)]
 mod backlight;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod calculator;
+#[cfg(any(windows, test))]
+mod catalog_selection;
+#[cfg(any(windows, test))]
+mod catalog_store;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
@@ -25,8 +47,10 @@ mod display_settings;
 mod dock_settings_ui;
 #[cfg(windows)]
 mod dock_preview;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod frame_pacing;
+#[cfg(any(windows, test))]
+mod stage_area;
 #[cfg(windows)]
 mod graphics;
 #[cfg(windows)]
@@ -51,8 +75,12 @@ mod probe;
 mod review;
 #[cfg(windows)]
 mod stage;
+#[cfg(any(windows, test))]
+mod stage_policy;
 #[cfg(windows)]
 mod stage_preview;
+#[cfg(any(windows, test))]
+mod preview_verification;
 #[cfg(windows)]
 mod stage_ui;
 #[cfg(windows)]
@@ -68,7 +96,7 @@ mod window;
 #[cfg(windows)]
 mod window_recovery;
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[cfg(windows)]
@@ -178,6 +206,9 @@ fn launch() -> Result<()> {
     }
     if verify || verify_host != host::Verification::None {
         cli_console();
+    }
+    if verify && (!fixture_wallpaper || data_root.is_none()) {
+        return Err("preview-verify phase=setup code=missing-isolated-fixture".into());
     }
     if verify_host != host::Verification::None && (preview || data_root.is_none()) {
         return Err("Host verification requires an explicit isolated data directory".into());

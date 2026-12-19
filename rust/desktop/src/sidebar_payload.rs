@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 pub(super) struct Values {
     pub(super) levels: levels::Levels,
     pub(super) tasks: Vec<(String, bool)>,
+    pub(super) task_revision: u32,
     pub(super) links: Vec<(String, String)>,
     pub(super) removed: Option<(String, String)>,
     pub(super) note: Option<String>,
@@ -84,9 +85,15 @@ impl Values {
             .and_then(|p| p.date.as_deref())
             .and_then(|t| t.rsplit_once("  "))
             .unwrap_or_default();
+        let task_revision = if self.tasks != tasks {
+            self.task_revision.wrapping_add(1)
+        } else {
+            self.task_revision
+        };
         let local = json!({"type":"local-state","state":{
+            "taskRevision":task_revision,
             "tasks":tasks.iter().enumerate().map(|(index,(t,done))|json!({"id":index.to_string(),"text":t,"done":done})).collect::<Vec<_>>(),
-            "links":links.iter().enumerate().map(|(index,(name,url))|json!({"id":index.to_string(),"name":name,"url":url})).collect::<Vec<_>>(),
+            "linkEdit":true,"links":links.iter().enumerate().map(|(index,(name,url))|json!({"id":index.to_string(),"name":name,"url":url})).collect::<Vec<_>>(),
             "removedLink":removed.map(|(name,url)|json!({"name":name,"url":url})),
             "countdownTitle":title,"countdownDate":date,
             "hiddenCards":config.get("hiddenCards").cloned().unwrap_or(json!([])),
@@ -99,6 +106,7 @@ impl Values {
             view.send(local.clone())?;
             self.local = Some(local);
             self.tasks = tasks.to_owned();
+            self.task_revision = task_revision;
             self.links = links.to_owned();
             self.removed = removed.cloned();
         }

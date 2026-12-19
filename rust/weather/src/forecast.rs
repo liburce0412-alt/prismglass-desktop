@@ -87,6 +87,25 @@ pub struct Forecast {
 }
 
 impl Forecast {
+    pub fn source_label(&self) -> String {
+        match self.source {
+            Source::MsnWeather => self.provider.as_ref().map_or_else(
+                || "微软天气".to_owned(),
+                |provider| format!("微软天气 · {provider}"),
+            ),
+            Source::CmaGrapes => "CMA GRAPES · Open-Meteo".into(),
+            Source::OpenMeteo => "Open-Meteo".into(),
+            Source::SevenTimer => "7Timer! · NOAA GFS".into(),
+        }
+    }
+
+    /// Time of the provider sample (not download, cache access or paint), in
+    /// the forecast location's time zone. Include the date for stale reports.
+    pub fn sample_local_label(&self) -> Option<String> {
+        let local = local_time(self.updated_at, self.utc_offset_seconds)?;
+        Some(local.format("%m-%d %H:%M").to_string())
+    }
+
     pub(crate) fn expired(&self, now: i64) -> bool {
         self.updated_at > now.saturating_add(60_000)
             || self.fetched_at > now.saturating_add(60_000)
