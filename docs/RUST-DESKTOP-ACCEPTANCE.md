@@ -20,7 +20,7 @@
 | P10 | 快捷键 | workspace.js / WorkspaceWindow.cs | 注册、重复与冲突、撤销和关闭后的释放 | 部分验证 | 3543939：真实页面在 6 组视口/文字组合可进入和滚动；未验证原生保存或整页功能。 |
 | P11 | 显示器 | workspace.js / WorkspaceWindow.cs | 负坐标、混合 DPI、热插拔、亮度、单屏开关和布局恢复 | 部分验证 | 3543939：真实页面在 6 组视口/文字组合可进入和滚动；未验证原生保存或整页功能。 |
 | P12 | 动效与省电 | workspace.js / WorkspaceWindow.cs | 暂停、恢复、减少动态效果、后台及静止状态资源消耗 | 部分验证 | 3543939：真实页面在 6 组视口/文字组合可进入和滚动；未验证原生保存或整页功能。b851ad3：四种暂停来源下，合成编辑器 500ms 内提交 0 帧、上传 0 次。不能据此推断整机功耗。 |
-| P13 | 文字提取 | workspace.js / WorkspaceWindow.cs | 框选、取消、非方形图片文字位置、设备不可用及回退 | 部分验证 | 3543939：真实页面在 6 组视口/文字组合可进入和滚动；未验证原生保存或整页功能。 |
+| P13 | 文字提取 | workspace.js / WorkspaceWindow.cs | 框选、取消、非方形图片文字位置、设备不可用及回退 | 部分验证 | 3543939：真实页面在 6 组视口/文字组合可进入和滚动；未验证原生保存或整页功能。 已运行固定真实模型；本机无 NPU 时明确返回错误，没有静默改用 CPU。 |
 | P14 | iPad 伴随屏 | workspace.js / WorkspaceWindow.cs | 仅核对桌面端已有入口、缺失提示和返回 | 部分验证 | 3543939：真实页面在 6 组视口/文字组合可进入和滚动；未验证原生保存或整页功能。 |
 | P15 | 检查更新 | workspace.js / WorkspaceWindow.cs | 当前版本、失败重试、完整性验证、旧包回退与配置保留 | 部分验证 | 3543939：真实页面在 6 组视口/文字组合可进入和滚动；未验证原生保存或整页功能。447ac77 的启动器模型：失败保留上一次就绪版本，实际安装器回退待测。 |
 | P16 | 应用中心主视图 | workspace.js / app-center.js | 图标加载稳定后检查搜索、拼音、中文输入法、分页、分类、文件夹、右键、拖放和真实启动。检查 560×420、667×480、1000×720 DIP 以及文字 100% 和 130% | 部分验证 | 3543939：6 组视口各 21 项 DOM 操作通过（含拼音、合成中文输入、应用 ID 和请求版本）；未执行系统 IME 或启动应用。4d99ecc：同条件另外运行了 2.0.1 的实际页面资源，全部 6 组结果与候选一致。 |
@@ -35,7 +35,7 @@
 | S09 | 歌词 | DockLyrics.cs / lyrics-settings.js | 逐项操作上一首/下一首、播放/暂停、无曲目、文字超长、样式保存、关闭；检查资源释放。 | 待实机 | 无同条件实机证据 |
 | S10 | 天气/背光 | WeatherData.cs / DisplayBrightness.cs | 选国内同名测试城市，核对 MSN、桌面及卡片来源/时间；断网/恢复，保留代理。内外屏分别调亮度并还原测试值。 | 部分验证 | 5f2840e：12 项天气模型及缓存用例通过；未验证真实联网、代理或显示器控制。 |
 | S11 | 截图标注和晾绳 | FileShelf.cs / integrations/Pegline | 隔离测试图：系统框选、取消、标注、保存/上绳/回摆、跨应用拖放、重复图、仅取下/删除；只回收临时图。验证退出注销热键/监听，无外置 Pegline 或 Rainmeter。 | 部分验证 | 447ac77：合成 PNG 标注/裁剪、去重、重启取下、删除失败保留及晃动模型通过。未执行真实截图、注册热键或跨应用拖放。 |
-| S12 | 本地识别工具和附属窗 | NpuText.cs / WorkspaceWindow.cs | 已知非方形测试文字图，选择、取消、设备不可用与回退；核对框坐标及窗口重开、关闭后的资源释放。 | 待实机 | 无同条件实机证据 |
+| S12 | 本地识别工具和附属窗 | NpuText.cs / WorkspaceWindow.cs | 已知非方形测试文字图，选择、取消、设备不可用与回退；核对框坐标及窗口重开、关闭后的资源释放。 | 部分验证 | 真实 OpenVINO CPU：宽图/高图识别框与实际墨迹 IoU 为 0.561/0.613，三种纯色均无文字。未验证 Windows 框选、关闭恢复或 Intel NPU。 |
 | S13 | 显示设备与性能 | MonitorDock.cs / DisplayBrightness.cs | 负坐标、150%/100% 混合 DPI 和插拔；记录冷启动首帧、帧间隔、输入延迟、停稳资源、跨屏移动，勿将截图数当性能数据。 | 待实机 | 无同条件实机证据 |
 | S14 | 独立启动器、升级和回退 | AutoUpdateRuntime.cs / AutoUpdates.cs；Rust 专项 rust/validation/Test-ProductUpdate.ps1 | 独立临时安装目录使用真实相邻 N/N+1，验证完整性、下载中断/重试、就绪后提升、回退、保留配置与正式安装不变。不得用正式版 2.0.1 冒充 Rust N；仓库当前无已证实的较早 Rust 包。 | 部分验证 | b185660：Windows x64 交叉构建真实 ZIP、应用和启动器。447ac77：2 项更新模型通过。未验证真实版本升级和安装。3d99e86：独占干净目标生成可搬动 x64 ZIP，再读 7 项核对全部哈希。新增的 Windows 安装、卸载与测试结果只以对应 Actions 运行判定。 |
 | S15 | 参照实现和许可 | 交接固定 WacOS 与 Serpantinum | 列固定版本与后续相关提交、对照文件、独立实现/未采用差异及许可归属；不得将参考图片当执行验收。 | 部分验证 | a3cbd60：[材质参照/许可决策](RUST-MATERIAL-REFERENCE.md) 记录固定来源、增量检查和不采用的实现；暂无视觉等价结论。 |
@@ -61,7 +61,7 @@
 | W20 | 日光窗 | DesktopWidgets.cs / rainmeter/PrismGlass | 启用、启停、移动、锁定；切屏并重启，对照位置、布局和交互。核对内容、空状态或数据源失败表现。 | 待实机 | 无同条件实机证据 |
 | W21 | 专注星仪 | DesktopWidgets.cs / rainmeter/PrismGlass | 启用、启停、移动、锁定；切屏并重启，对照位置、布局和交互。核对内容、空状态或数据源失败表现。 | 待实机 | 无同条件实机证据 |
 | W22 | 专注沙漏 | DesktopWidgets.cs / rainmeter/PrismGlass | 启用、启停、移动、锁定；切屏并重启，对照位置、布局和交互。核对内容、空状态或数据源失败表现。 | 待实机 | 无同条件实机证据 |
-| W23 | 期待日历 | DesktopWidgets.cs / rainmeter/PrismGlass | 启用、启停、移动、锁定；切屏并重启，对照位置、布局和交互。核对内容、空状态或数据源失败表现。 | 部分验证 | a7e4027：第二次按“日历”不会再关掉已有卡片。仍是桌面卡片而非旧版侧面弹层；等待隔离 Windows 按钮检查。 |
+| W23 | 期待日历 | DesktopWidgets.cs / rainmeter/PrismGlass | 启用、启停、移动、锁定；切屏并重启，对照位置、布局和交互。核对内容、空状态或数据源失败表现。 | 部分验证 | 通过组件所在窗口物理中心选择显示器并请求原版左侧日历页，功能不可用时显示原生日历卡。两种 DPR 下共 10 项真实 Chromium 交互通过；混合物理屏与 HWND 回退仍按对应 Windows 证据核对。 |
 | W24 | 天气 | DesktopWidgets.cs / rainmeter/PrismGlass | 启用、启停、移动、锁定；切屏并重启，对照位置、布局和交互。核对内容、空状态或数据源失败表现。 | 部分验证 | 5f2840e：卡片来源/时间表达式和天气缓存模型已验证；原生卡片、真实网络和相邻卡片组合仍待测。 |
 | T01 | 随手记 | DesktopWidgets.cs / sidedock.js | 新建、改写、重开；取消输入不覆盖；两侧入口及重开保存状态一致。 | 部分验证 | 447ac77：临时文件验证笔记外部修改不被覆盖，冲突草稿可重试。73c9262 加入无屏幕读取的原生双入口冲突测试，结果以对应 Windows CI 为准。 |
 | T02 | 待办 | DesktopWidgets.cs / sidedock.js | 添加、勾选、重开再删除测试项；两侧入口及重开保存状态一致。 | 待实机 | 无同条件实机证据 |
@@ -83,6 +83,8 @@
 - 从干净 Linux 源码树，备妥锁定依赖、Rust `x86_64-pc-windows-gnu`、MinGW GCC/objdump/windres 后执行 `python3 -B rust/packaging/cross_portable.py /绝对路径/输出`。生成无签名 ZIP 和独立 JSON 构建凭据；核对 SHA-256，解压到新目录，从 `prismglass-desktop-launcher.exe` 启动；不要覆盖正式安装。Windows 的正式打包和原生复验仍按交接脚本执行。
 
 - [真实 2.0.1 资源、候选、单项原始数值与适用范围](evidence/issue-1/release-reference-and-fixtures.json)：设置页、应用中心、Dock 几何、编辑器、材质及收藏。原生 Windows 有自己的独立结果；请核对 Actions 对应 PR 头部版本，不能将本地类型检查算作运行。
-- [24 个组件及 5 个工具的入口与现存差异](../rust/desktop/tests/PersonalToolsParity.md)。例：期待日历的入口不再误关已打开的卡片，仍未复刻原版侧面弹层的位置。逐项未通过或未验证仍然保留。
+- [24 个组件及 5 个工具的入口与现存差异](../rust/desktop/tests/PersonalToolsParity.md)。例：期待日历优先打开调用屏幕的原版侧栏日历页；左栏关闭或浏览器初始化失败时回退到独立原生卡片，仍需物理屏对照。逐项未通过或未验证仍然保留。
 - Windows runner 执行完整目标类型检查、测试二进制链接、筛选的实际原生回归、便携包异地启动标识，以及真实独立 Inno 安装/快捷方式/卸载；结果以 [此 PR 的检查](https://github.com/liburce0412-alt/prismglass-desktop/pull/2/checks) 各步骤和构建凭据为准。CI 不发布、不合并，不以一次安装代替相邻旧包更新。
 - 启动器另有 Windows 进程级自动用例 `windows::fixture_lifecycle::synthetic_candidate_requires_readiness_and_valid_assets`。只使用测试程序、临时配置和本地版本 0.0.7/0.0.8，不使用也不创建正式版本。覆盖子进程就绪才提升、退出未就绪时保留旧版、损坏文件不启动、就绪后回退和哨兵文件保留。Windows 交叉类型检查已通过；运行结果查本条 PR 对应检查。此用例不验证真实产品的 N/N+1 安装、网络下载或用户桌面。
+
+- [CPU OCR 合成文字与空图证据](evidence/issue-1/ocr-generated-cpu.json)：原先纯白 680×190 图误报 “[”（置信度 0.5724）。只排除逐像素完全一致的识别区域，不设低对比阈值。修复后横、竖图正确输出 PRISMGLASS，白、黑、彩色空图无文字；这不是 NPU 实测。备妥 `scripts/SetupNpuTools.ps1` 固定的两个模型和依赖后，用 `python -B rust/desktop/tests/test_ocr_aspect.py --root <model-root> --device CPU --font <font>` 可重跑。
