@@ -1796,23 +1796,25 @@ impl Host {
             )
     }
 
+    fn send_to_rail(&self, hwnd: HWND, kind: Kind) -> io::Result<bool> {
+        let Some(open) = &self.open_rail else { return Ok(false) };
+        let mut bounds = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut bounds) }.map_err(error)?;
+        open(kind, POINT {
+            x: bounds.left + (bounds.right - bounds.left) / 2,
+            y: bounds.top + (bounds.bottom - bounds.top) / 2,
+        });
+        Ok(true)
+    }
+
     fn click(&mut self, hwnd: HWND, kind: Kind, x: f64, y: f64) -> io::Result<()> {
         let stamp = now();
         let bottom = (160.0..192.0).contains(&y);
         if self.has_rail(kind)
             && x >= f64::from(kind.size().0) - 39.
             && y < 38.
-            && let Some(open) = &self.open_rail
+            && self.send_to_rail(hwnd, kind)?
         {
-            let mut bounds = RECT::default();
-            unsafe { GetWindowRect(hwnd, &mut bounds) }.map_err(error)?;
-            open(
-                kind,
-                POINT {
-                    x: (bounds.left + bounds.right) / 2,
-                    y: (bounds.top + bounds.bottom) / 2,
-                },
-            );
             return Ok(());
         }
         match kind {
@@ -1878,6 +1880,8 @@ impl Host {
             Kind::YearDots if bottom => {
                 return if x < 122.0 {
                     self.show_personal(personal::Page::Countdown)
+                } else if self.send_to_rail(hwnd, Kind::Calendar)? {
+                    Ok(())
                 } else {
                     self.handle(Command::Show(Kind::Calendar)).map(|_| ())
                 };
