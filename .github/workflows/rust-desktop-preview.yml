@@ -2,7 +2,6 @@ name: Rust desktop candidate
 on:
   pull_request:
     branches: [codex/prismglass-desktop-rust]
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -25,8 +24,11 @@ jobs:
           node-version: '22'
       - name: Select native GNU tools
         run: |
-          $bin = 'C:\mingw64\bin','C:\msys64\mingw64\bin','C:\msys64\ucrt64\bin' | Where-Object {
-            (Test-Path "$_\gcc.exe") -and (Test-Path "$_\dlltool.exe") -and (Test-Path "$_\windres.exe")
+          $candidates = @('C:\mingw64\bin','C:\msys64\mingw64\bin','C:\msys64\ucrt64\bin')
+          $candidates += @(Get-Command gcc.exe -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { Split-Path $_.Source })
+          $bin = $candidates | Where-Object {
+            (Test-Path "$_\gcc.exe") -and (Test-Path "$_\dlltool.exe") -and (Test-Path "$_\windres.exe") -and
+              ((& "$_\gcc.exe" -dumpmachine) -match '^x86_64-w64-mingw32$')
           } | Select-Object -First 1
           if (!$bin) { throw 'Missing x64 MinGW' }
           $bin >> $env:GITHUB_PATH
@@ -39,6 +41,21 @@ jobs:
           cargo $tc test --locked --workspace --no-run
           cargo $tc test --locked -p prismglass-desktop --bin prismglass-desktop -- status_bar::tests::
           cargo $tc test --locked -p prismglass-weather --lib
+          cargo $tc test --locked -p prismglass-desktop --test material_model_parity --test continuous_chrome
+          cargo $tc test --locked -p prismglass-desktop --bin prismglass-desktop -- backdrop_
+          # These run on a disposable Actions VM, with a generated 1x1 texture
+          # or a private test desktop. Do not run capture or physical-host suites.
+          $cases = @(
+            @('prismglass-desktop','--bin','prismglass-desktop','graphics::initial_backdrop_tests::native_startup_and_theme_replay_cannot_draw_fixture_scenery_by_default'),
+            @('prismglass-shelf','--lib','','win::capture_tests::real_shelf_clears_marked_window_in_both_open_orders_and_after_it_hides')
+          )
+          foreach ($case in $cases) {
+            $sel = @($case[1]); if ($case[2]) { $sel += $case[2] }
+            $pkg = $case[0]; $name = $case[3]
+            $listed = @(cargo $tc test --locked -p $pkg @sel -- --list)
+            if ($listed -cnotcontains "${name}: test") { throw "Missing native regression: $name" }
+            cargo $tc test --locked -p $pkg @sel -- $name --exact
+          }
           node tests/TestWeatherPresentation.js
           node tests/TestDockTransition.js
           node tests/TestGlassOutlineMessages.js
