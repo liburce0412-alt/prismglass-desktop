@@ -915,6 +915,18 @@ fn real_shelf_clears_marked_window_in_both_open_orders_and_after_it_hides() -> i
     // After the temporary reservation expires, the live marked footprint takes over.
     thread::sleep(Duration::from_millis(380));
     assert!(top() >= area.top + 175 + gap);
+    // Drag the *already visible* island downward. Reserve the destination while
+    // the HWND is still in its original position; no polling delay is allowed.
+    let moved = RECT { left: area.left + 100, top: area.top + 100,
+        right: area.left + 400, bottom: area.top + 275 };
+    reserve_top_surface_at(island.0, moved)?;
+    assert!(top() >= moved.bottom + gap);
+    unsafe {
+        SetWindowPos(island.0, None, moved.left, moved.top, 300, 175,
+            SWP_NOACTIVATE | SWP_NOZORDER).map_err(other)?;
+    }
+    thread::sleep(Duration::from_millis(380));
+    assert!(top() >= moved.bottom + gap);
     // The toolbar's buttons remain inside the relocated shelf.
     let control = unsafe { GetDlgItem(Some(rail), 106) }.map_err(other)?;
     let mut button = RECT::default();
