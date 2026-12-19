@@ -228,15 +228,12 @@ fn paint_card(canvas: &Canvas, kind: Kind, frame: &Frame<'_>) {
                 }
                 canvas.text(20., 120., 205., 13., &data.condition, TEXT, false);
             }
-            canvas.text(
-                20.,
-                153.,
-                205.,
-                12.,
-                weather.map_or("选择城市后读取天气", |data| data.status),
-                MUTED,
-                false,
-            );
+            if let Some(data) = weather {
+                canvas.text(20., 146., 205., 11., &data.source, MUTED, false);
+                canvas.text(20., 165., 205., 10., &data.timed_status(), MUTED, false);
+            } else {
+                canvas.text(20., 153., 205., 12., "选择城市后读取天气", MUTED, false);
+            }
         }
         _ => photo(canvas, frame),
     }

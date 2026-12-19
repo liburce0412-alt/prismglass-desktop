@@ -178,17 +178,12 @@ impl Renderer {
         } else {
             self.text(20., 80., 201., 14., "等待天气数据", ink.title, false)?;
         }
-        let status = sample.map_or("点击选择城市", |data| {
-            if data.source.is_empty() {
-                data.status
-            } else {
-                &data.source
-            }
-        });
-        self.line((20., 158.), (224., 158.), (206, 236, 251, 74), 0.65)?;
-        self.text(20., 169., 148., 10., status, ink.detail, false)?;
-        if let Some(data) = sample.filter(|data| !data.source.is_empty()) {
-            self.text(159., 169., 66., 10., data.status, ink.accent, false)?;
+        self.line((20., 154.), (224., 154.), (206, 236, 251, 74), 0.65)?;
+        if let Some(data) = sample {
+            self.text(20., 155., 205., 10., &data.source, ink.detail, false)?;
+            self.text(20., 169., 205., 10., &data.timed_status(), ink.accent, false)?;
+        } else {
+            self.text(20., 169., 205., 10., "点击选择城市", ink.detail, false)?;
         }
         Ok(ink)
     }
