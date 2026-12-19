@@ -1,5 +1,5 @@
 //! Optimistic catalog writes. All cooperating desktop/workbench processes use
-//! the same OS-released lock on a stable sidecar, not a replaceable data file.
+//! the same lock on a stable sidecar, not a replaceable data file.
 use crate::Result;
 use serde_json::Value;
 use std::{
@@ -12,6 +12,33 @@ use std::{
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const DATA: &str = "app-center.json";
 const LOCK: &str = "app-center.lock";
+
+struct CatalogLock(File);
+
+impl CatalogLock {
+    fn acquire(root: &Path) -> Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join(LOCK))?;
+        file.try_lock()
+            .map_err(|e| format!("应用库正由另一窗口保存或无法锁定，请重试：{e}"))?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for CatalogLock {
+    fn drop(&mut self) {
+        // On Unix a forked child can retain the same open file description
+        // until it execs, even with CLOEXEC. Closing only our descriptor can
+        // leave a finished write's lock held. Unlock explicitly on every exit;
+        // closing still provides the OS fallback without changing the result
+        // of a write that has already been committed.
+        let _ = self.0.unlock();
+    }
+}
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(crate) struct Observed(Option<Arc<[u8]>>);
@@ -67,14 +94,7 @@ impl Observed {
         }
 
         fs::create_dir_all(root)?;
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join(LOCK))?;
-        lock.try_lock()
-            .map_err(|e| format!("应用库正由另一窗口保存或无法锁定，请重试：{e}"))?;
+        let _lock = CatalogLock::acquire(root)?;
         if *self != observe(root)? {
             return Err("应用库刚刚被外部修改，请刷新应用库或重新打开后重试。".into());
         }
@@ -124,6 +144,25 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn dropping_catalog_guard_unlocks_even_with_an_inherited_file_description() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let lock = CatalogLock::acquire(dir).unwrap();
+        // dup shares the same open file description as a pre-exec inherited
+        // descriptor does. Keeping it live makes the race deterministic.
+        let inherited = lock.0.try_clone().unwrap();
+        assert!(CatalogLock::acquire(dir).is_err(), "guard did not lock");
+        drop(lock);
+
+        Observed::default()
+            .save(dir, json!({"schema":1,"owner":"next"}))
+            .unwrap();
+        assert_eq!(Observed::load(dir).unwrap().1.unwrap()["owner"], "next");
+        drop(inherited);
+    }
+
     #[test]
     fn independent_process_rejects_busy_store_then_retries_after_handle_close() {
         const KEY: &str = "PRISMGLASS_CATALOG_TEST_OWNED_DIR";
@@ -169,12 +208,7 @@ mod tests {
             );
             assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
         };
-        let held = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(dir.join(LOCK))
-            .unwrap();
-        held.try_lock().unwrap();
+        let held = CatalogLock::acquire(dir).unwrap();
         attempt("busy");
         assert_eq!(fs::read(dir.join(DATA)).unwrap(), original);
         drop(held);
@@ -195,13 +229,32 @@ mod tests {
                 let barrier = &barrier;
                 threads.spawn(move || {
                     barrier.wait();
-                    (key, n, state.save(dir, json!({"schema":1,(key):n})).is_ok())
+                    let saved = state.save(dir, json!({"schema":1,(key):n}));
+                    (key, n, saved.map_err(|error| error.to_string()))
                 })
             });
             jobs.map(|job| job.join().unwrap())
         });
-        assert_eq!(outcomes.iter().filter(|(_, _, ok)| *ok).count(), 1);
-        let (lost, n, _) = outcomes.into_iter().find(|(_, _, ok)| !*ok).unwrap();
+        assert_eq!(
+            outcomes
+                .iter()
+                .filter(|(_, _, result)| result.is_ok())
+                .count(),
+            1,
+            "exclusive catalog write outcomes: {outcomes:?}"
+        );
+        let (lost, n, error) = outcomes
+            .into_iter()
+            .find_map(|(key, n, result)| result.err().map(|error| (key, n, error)))
+            .unwrap();
+        assert!(
+            error.contains("无法锁定") || error.contains("外部修改"),
+            "{error}"
+        );
+        let winner_bytes = fs::read(dir.join(DATA)).unwrap();
+        let error = initial.save(dir, json!({"schema":1,(lost):n})).unwrap_err();
+        assert!(error.to_string().contains("外部修改"), "{error}");
+        assert_eq!(fs::read(dir.join(DATA)).unwrap(), winner_bytes);
         let (mut refreshed, seen) = Observed::load(dir).unwrap();
         assert!(seen.unwrap().get(lost).is_none());
         refreshed.save(dir, json!({"schema":1,(lost):n})).unwrap();
