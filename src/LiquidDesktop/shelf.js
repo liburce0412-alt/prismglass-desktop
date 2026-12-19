@@ -37,7 +37,35 @@
  document.querySelectorAll('[data-mode]').forEach(el=>{el.onclick=()=>{clearTimeout(hoverTimer);cancelClose();const next=el.dataset.mode;if(opened&&mode===next&&pinned){pinned=false;action('close');}else{pinned=true;action('pin-mode',next);}};el.addEventListener('pointerenter',()=>{clearTimeout(hoverTimer);cancelClose();if(!pinned&&(!opened||mode!==el.dataset.mode))hoverTimer=setTimeout(()=>{if(!pinned)action('hover-mode',el.dataset.mode);},210);});el.addEventListener('pointerleave',closeLater);});
  $('panel').addEventListener('pointerenter',()=>{clearTimeout(hoverTimer);cancelClose();});$('panel').addEventListener('pointerleave',closeLater);$('panel').addEventListener('pointerdown',()=>{clearTimeout(hoverTimer);cancelClose();pinned=true;action('pin');});document.querySelectorAll('[data-system]').forEach(el=>el.onclick=()=>action('system',el.dataset.system));$('close').onclick=()=>action('close');$('browse').onclick=()=>{page('files');action('home');};for(const id of ['back','up','home','pick','more','explorer','copy'])$(id).onclick=()=>{if(['back','up','home','pick'].includes(id)){$('filter').value='';clearTimeout(filterTimer);}action(id);};
  $('quota-refresh').onclick=()=>action('quota-refresh');
- $('note-save').onclick=()=>action('note-save',$('note-text').value);$('note-text').oninput=()=>{action('note-dirty');$('message').textContent='有未保存的修改';summary('notes','未保存');};$('task-form').onsubmit=e=>{e.preventDefault();const value=$('task-input').value.trim();if(value){action('task-add',value);$('task-input').value='';}};$('countdown-form').onsubmit=e=>{e.preventDefault();post({action:'countdown-save',value:$('countdown-title').value,date:$('countdown-date').value});};
+ $('note-save').onclick=()=>action('note-save',$('note-text').value);$('note-text').oninput=()=>{action('note-dirty');$('message').textContent='有未保存的修改';summary('notes','未保存');};$('countdown-form').onsubmit=e=>{e.preventDefault();post({action:'countdown-save',value:$('countdown-title').value,date:$('countdown-date').value});};
+ let taskRevision=null, pendingTaskAdd=null;
+ const taskField=$('task-input'),taskSubmit=$('task-form').querySelector('button');
+ $('task-form').onsubmit=e=>{
+  e.preventDefault();
+  const value=taskField.value.trim();
+  if(!value||pendingTaskAdd!==null)return;
+  if(taskRevision===null){action('task-add',value);taskField.value='';return;}
+  pendingTaskAdd=taskField.value;taskSubmit.disabled=true;
+  action('task-add',value);
+ };
+ function taskRows(state){
+  taskRevision=Number.isSafeInteger(state.taskRevision)?state.taskRevision:null;
+  const tasks=state.tasks||[],list=$('tasks-list');
+  list.replaceChildren();
+  for(const task of tasks){
+   const button=document.createElement('button');button.className='task'+(task.done?' done':'');
+   button.innerHTML='<i></i><span></span>';button.querySelector('span').textContent=task.text;
+   button.setAttribute('aria-label',(task.done?'标记未完成：':'完成：')+task.text);
+   if(taskRevision===null){button.onclick=()=>action('task-toggle',task.id);list.append(button);continue;}
+   const edit={value:task.id,revision:taskRevision,previousText:task.text,previousDone:task.done};
+   button.onclick=()=>post({action:'task-toggle',...edit});
+   const remove=document.createElement('button');remove.className='link-remove';remove.textContent='×';
+   remove.setAttribute('aria-label','删除：'+task.text);
+   remove.onclick=()=>post({action:'task-remove',...edit});
+   const row=document.createElement('div');row.className='task-row';row.append(button,remove);list.append(row);
+  }
+  $('tasks-empty').hidden=tasks.length>0;
+ }
  let editingLink=null, linkSavePending=false;
  function pendingLinkSave(waiting){
   linkSavePending=waiting;
@@ -104,13 +132,17 @@
   else if(m.type==='quota')quota(m.snapshot,m.busy);
   else if(m.type==='loading'){busy=true;$('status').textContent='正在读取…';$('more').disabled=true;}
   else if(m.type==='error'||m.type==='saved'){
+   if(m.action==='task-add'&&pendingTaskAdd!==null){
+    if(m.type==='saved'&&taskField.value===pendingTaskAdd)taskField.value='';
+    pendingTaskAdd=null;taskSubmit.disabled=false;
+   }
    if(m.action==='link-edit'&&linkSavePending){
     if(m.type==='saved')finishLinkEdit();
     else pendingLinkSave(false);
    }
 if(!m.scope||m.scope===mode||m.scope==='cursor'&&mode==='manage')$('message').textContent=m.scope==='notes'&&m.type==='saved'&&m.text!==$('note-text').value?'新草稿未保存':m.message;if(m.type==='saved'&&m.scope==='notes')summary('notes',m.text===$('note-text').value?'已保存':'未保存');}
   else if(m.type==='notes'){$('note-text').value=m.text;summary('notes',m.text.trim()?'已记录':'空白便笺');}
-  else if(m.type==='local-state'){const s=m.state;utilities(s);$('tasks-list').replaceChildren();for(const task of s.tasks){const button=document.createElement('button');button.className='task'+(task.done?' done':'');button.innerHTML='<i></i><span></span>';button.querySelector('span').textContent=task.text;button.setAttribute('aria-label',(task.done?'标记未完成：':'完成：')+task.text);button.onclick=()=>action('task-toggle',task.id);$('tasks-list').append(button);}$('tasks-empty').hidden=s.tasks.length>0;$('countdown-title').value=s.countdownTitle;$('countdown-date').value=s.countdownDate;if(s.countdownDate){const today=new Date(),parts=s.countdownDate.split('-').map(Number);const targetDate=Date.UTC(parts[0],parts[1]-1,parts[2]),todayDate=Date.UTC(today.getFullYear(),today.getMonth(),today.getDate()),days=Math.round((targetDate-todayDate)/86400000);$('countdown-name').textContent=s.countdownTitle;$('countdown-days').textContent=Math.abs(days);$('countdown-label').textContent=days>0?'天后到来':days<0?'天前已到来':'就是今天';}}
+  else if(m.type==='local-state'){const s=m.state;utilities(s);taskRows(s);$('countdown-title').value=s.countdownTitle;$('countdown-date').value=s.countdownDate;if(s.countdownDate){const today=new Date(),parts=s.countdownDate.split('-').map(Number);const targetDate=Date.UTC(parts[0],parts[1]-1,parts[2]),todayDate=Date.UTC(today.getFullYear(),today.getMonth(),today.getDate()),days=Math.round((targetDate-todayDate)/86400000);$('countdown-name').textContent=s.countdownTitle;$('countdown-days').textContent=Math.abs(days);$('countdown-label').textContent=days>0?'天后到来':days<0?'天前已到来':'就是今天';}}
   else if(m.type==='page'){
    busy=false;$('more').disabled=false;page('files');if(m.error){$('status').textContent=m.error;return;}path=m.path;$('path').textContent=path||'此电脑 · 常用位置与驱动器';$('path').title=path||'此电脑';$('filter').disabled=!path;$('copy').disabled=!path;$('up').disabled=!path;$('back').disabled=!m.canBack;
    if(!m.append)$('list').replaceChildren();for(const entry of m.entries){const button=document.createElement('button');button.className='entry';button.innerHTML=(entry.directory?folder:file)+'<span><b></b><small></small></span><em></em>';button.querySelector('b').textContent=entry.name;button.querySelector('small').textContent=entry.directory?'文件夹':size(entry.size)+' · '+entry.modified;button.querySelector('em').textContent=entry.directory?'›':'↗';button.title=entry.path;button.onclick=()=>{if(!busy){clearTimeout(filterTimer);if(entry.directory)$('filter').value='';action('open',entry.path);}};$('list').append(button);}
