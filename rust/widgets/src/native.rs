@@ -80,6 +80,8 @@ pub struct WidgetOptions {
     #[cfg(test)]
     media_source: Option<String>,
     #[cfg(test)]
+    lifecycle_fixture: bool,
+    #[cfg(test)]
     desktop: Option<isize>,
     pub weather_action: Option<Box<dyn Fn() + Send>>,
     pub open_rail: Option<Box<dyn Fn(Kind, POINT) + Send>>,
@@ -95,6 +97,8 @@ impl WidgetOptions {
             renderer: None,
             #[cfg(test)]
             media_source: None,
+            #[cfg(test)]
+            lifecycle_fixture: false,
             #[cfg(test)]
             desktop: None,
             weather_action: None,
@@ -607,6 +611,8 @@ struct Host {
     media: Option<Media>,
     media_cover: Option<Raster>,
     media_cover_at: u64,
+    #[cfg(test)]
+    lifecycle_fixture: bool,
     media_source: Option<String>,
     media_busy: bool,
     media_toggle: bool,
@@ -668,6 +674,8 @@ impl Host {
             media: None,
             media_cover: None,
             media_cover_at: 0,
+            #[cfg(test)]
+            lifecycle_fixture: options.lifecycle_fixture,
             media_source: {
                 #[cfg(test)]
                 {
@@ -833,7 +841,7 @@ impl Host {
         if kind == Kind::Battery || kind == Kind::System {
             self.sample(now());
         }
-        if kind == Kind::Music {
+        if kind == Kind::Music && self.platform_sources_enabled() {
             self.volume = platform::volume(0).ok();
             self.query_media(false);
         }
@@ -935,10 +943,20 @@ impl Host {
         true
     }
 
+    fn platform_sources_enabled(&self) -> bool {
+        #[cfg(test)]
+        if self.lifecycle_fixture {
+            return false;
+        }
+        true
+    }
+
     fn sample(&mut self, time: u64) {
-        let (system, battery) = (self.visible(Kind::System), self.visible(Kind::Battery));
-        self.reader.read(&mut self.metrics, time, system, battery);
         self.read_at = time;
+        if self.platform_sources_enabled() {
+            let (system, battery) = (self.visible(Kind::System), self.visible(Kind::Battery));
+            self.reader.read(&mut self.metrics, time, system, battery);
+        }
     }
 
     fn query_media(&mut self, toggle: bool) {
@@ -1112,7 +1130,10 @@ impl Host {
         {
             self.sample(time);
         }
-        if time.saturating_sub(self.media_at) >= 2000 && self.visible(Kind::Music) {
+        if time.saturating_sub(self.media_at) >= 2000
+            && self.visible(Kind::Music)
+            && self.platform_sources_enabled()
+        {
             if !self.media_busy && self.set_volume(0).is_err() && self.volume.take().is_some() {
                 self.repaint(Kind::Music);
             }
