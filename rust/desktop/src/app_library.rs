@@ -27,9 +27,10 @@ use windows::{
 
 use crate::{
     Result, apps,
-    desktop::{launch_shortcut, save_json, stable_key},
+    desktop::{launch_shortcut, stable_key},
 };
 
+#[cfg(test)]
 const FILE: &str = "app-center.json";
 const DEFAULT_CATEGORIES: &[&str] = &["未分类", "游戏", "学习", "工作", "娱乐", "其他"];
 const LIMIT: usize = 8192;
@@ -58,16 +59,17 @@ pub struct Entry {
 
 impl Entry {
     fn from_path(path: PathBuf) -> Option<Self> {
-        let title = path.file_stem()?.to_string_lossy().to_string();
+        let directory = path.is_dir();
+        let title = crate::catalog_selection::item_title(&path, directory)?;
         let extension = extension(&path);
-        let kind = if path.is_dir() {
+        let kind = if directory {
             Kind::Directory
         } else if is_app(&extension) {
             Kind::App
         } else {
             Kind::File
         };
-        let (target, arguments) = if extension == "lnk" {
+        let (target, arguments) = if !directory && extension == "lnk" {
             apps::shortcut_target(&path).unwrap_or_else(|| (path.clone(), String::new()))
         } else {
             (path.clone(), String::new())
@@ -557,6 +559,16 @@ fn packaged() -> Vec<Entry> {
 
 pub fn discover(added: &[PathBuf]) -> Vec<Entry> {
     let _apartment = Apartment::enter();
+    discover_sources(added, roots(), packaged)
+}
+
+// Keep the complete scan path testable without enumerating a real Start Menu,
+// Desktop or AppsFolder. The shell enumerator runs at the original point in the scan.
+fn discover_sources(
+    added: &[PathBuf],
+    roots: impl IntoIterator<Item = (PathBuf, bool)>,
+    packaged: impl FnOnce() -> Vec<Entry>,
+) -> Vec<Entry> {
     let mut entries = BTreeMap::new();
     let mut add = |path| {
         if let Some(entry) = Entry::from_path(path) {
@@ -572,7 +584,7 @@ pub fn discover(added: &[PathBuf]) -> Vec<Entry> {
     };
     added.iter().take(LIMIT).cloned().for_each(&mut add);
     let mut visited = 0;
-    for (root, menu) in roots() {
+    for (root, menu) in roots {
         let mut queue = VecDeque::from([(root, 0)]);
         while let Some((folder, depth)) = queue.pop_front() {
             let Ok(files) = fs::read_dir(&folder) else {
@@ -641,6 +653,11 @@ pub fn discover(added: &[PathBuf]) -> Vec<Entry> {
 }
 
 pub fn discover_entry(path: PathBuf) -> Option<Entry> {
+    // A previous import can remain in the scan as an unavailable item. A new
+    // picker reply must still exist; do not turn an obsolete reply into a save.
+    if !crate::catalog_selection::selection_exists(&path) {
+        return None;
+    }
     let mut entry = Entry::from_path(path)?;
     entry.index("");
     Some(entry)
@@ -655,8 +672,10 @@ pub struct Collection {
 
 #[derive(Clone)]
 pub struct Library {
+    observed: crate::catalog_store::Observed,
     pub categories: Vec<String>,
     pub added: Vec<PathBuf>,
+    added_dirs: BTreeSet<PathBuf>,
     pub assignments: BTreeMap<String, String>,
     pub aliases: BTreeMap<String, String>,
     pub excluded: BTreeSet<String>,
@@ -668,11 +687,13 @@ pub struct Library {
 impl Default for Library {
     fn default() -> Self {
         Self {
+            observed: Default::default(),
             categories: DEFAULT_CATEGORIES
                 .iter()
                 .map(|title| (*title).into())
                 .collect(),
             added: Vec::new(),
+            added_dirs: BTreeSet::new(),
             assignments: BTreeMap::new(),
             aliases: BTreeMap::new(),
             excluded: BTreeSet::new(),
@@ -685,17 +706,10 @@ impl Default for Library {
 
 impl Library {
     pub fn load(root: &Path) -> Result<Self> {
-        let file = match File::open(root.join(FILE)) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::default());
-            }
-            Err(error) => return Err(error.into()),
+        let (observed, document) = crate::catalog_store::Observed::load(root)?;
+        let Some(data) = document else {
+            return Ok(Self::default());
         };
-        let data: Value = serde_json::from_reader(file.take(4 * 1024 * 1024))?;
-        if data["schema"].as_u64() != Some(1) {
-            return Err("应用目录格式不可用，原记录已保留。".into());
-        }
         let pairs = |key: &str| {
             data[key]
                 .as_object()
@@ -754,8 +768,14 @@ impl Library {
         locations
             .retain(|entry, folder| !entry.starts_with("folder:") && folder_ids.contains(folder));
         Ok(Self {
+            observed,
             categories,
             added: strings("added")
+                .into_iter()
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .collect(),
+            added_dirs: strings("addedDirectories")
                 .into_iter()
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
@@ -769,17 +789,70 @@ impl Library {
         })
     }
 
-    pub fn save(&self, root: &Path) -> Result<()> {
-        Self::load(root)?;
-        save_json(
-            &root.join(FILE),
-            &json!({
+    pub fn reload_changed(&mut self, root: &Path) -> Result<bool> {
+        let current = Self::load(root)?;
+        if self.observed == current.observed {
+            return Ok(false);
+        }
+        *self = current;
+        Ok(true)
+    }
+
+    pub fn save(&mut self, root: &Path) -> Result<()> {
+        self.observed.save(root, json!({
                 "schema":1, "categories":self.categories, "added":self.added,
+                "addedDirectories":self.added.iter().filter(|path| self.added_dirs.contains(*path)).collect::<Vec<_>>(),
                 "assignments":self.assignments, "aliases":self.aliases, "excluded":self.excluded, "order":self.order,
                 "locations":self.locations,
                 "collections":self.collections.iter().map(|folder| json!({"id":folder.id,"name":folder.name,"category":folder.category})).collect::<Vec<_>>(),
             }),
         )
+    }
+
+    /// Apply only an actual picker selection. A conflicting repair may not
+    /// overwrite another entry's alias, folder, category or order.
+    pub fn apply_pick(
+        &mut self,
+        entries: &[Entry],
+        old: Option<&Entry>,
+        entry: &Entry,
+    ) -> Result<()> {
+        if let Some(old) = old {
+            crate::catalog_selection::validate_repair(
+                &old.id,
+                &entry.id,
+                entries.iter().map(|e| e.id.as_str()),
+            )?;
+            self.excluded.insert(old.id.clone());
+            self.forget_path(&old.path);
+            for map in [
+                &mut self.aliases,
+                &mut self.assignments,
+                &mut self.locations,
+            ] {
+                if let Some(value) = map.remove(&old.id) {
+                    map.insert(entry.id.clone(), value);
+                }
+            }
+            for key in self.order.iter_mut().filter(|key| **key == old.id) {
+                key.clone_from(&entry.id);
+            }
+        }
+        if !self.added.contains(&entry.path) {
+            self.added.push(entry.path.clone());
+        }
+        if entry.kind == Kind::Directory {
+            self.added_dirs.insert(entry.path.clone());
+        } else {
+            self.added_dirs.remove(&entry.path);
+        }
+        self.excluded.remove(&entry.id);
+        Ok(())
+    }
+
+    pub fn forget_path(&mut self, path: &Path) {
+        self.added.retain(|saved| saved != path);
+        self.added_dirs.remove(path);
     }
 
     pub fn category(&self, entry: &Entry) -> &str {
@@ -856,6 +929,18 @@ impl Library {
         entries.retain(|entry| entry.kind != Kind::Collection);
         entries.extend(self.collections.iter().map(Entry::collection));
         for entry in entries.iter_mut() {
+            // Do not guess the kind of untyped historical entries. A folder
+            // explicitly picked by the user retains the correct repair picker.
+            if !entry.available
+                && self.added_dirs.contains(&entry.path)
+                && self.added.contains(&entry.path)
+            {
+                entry.kind = Kind::Directory;
+                if let Some(name) = crate::catalog_selection::item_title(&entry.path, true) {
+                    entry.title = name;
+                }
+                entry.index("");
+            }
             if let Some(alias) = self.aliases.get(&entry.id) {
                 entry.index(alias);
             }
@@ -954,6 +1039,137 @@ impl Drop for Icon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_scans_only_injected_sources_and_repairs_without_losing_other_records() {
+        let root = tempfile::tempdir().unwrap();
+        let desk = root.path().join("synthetic-desktop");
+        let menu = root.path().join("synthetic-menu");
+        let state = root.path().join("empty-state");
+        let dotted = desk.join("作品.v2");
+        let nested = menu.join("group");
+        for dir in [&dotted, &nested, &state] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let desktop_app = desk.join("Demo.exe");
+        let menu_app = nested.join("Demo.exe");
+        let ignored = nested.join("not-on-menu.txt");
+        let imported = root.path().join("user-selected.txt");
+        let wrong = root.path().join("missing.txt");
+        for file in [
+            &desktop_app,
+            &menu_app,
+            &ignored,
+            &imported,
+            &desk.join("desktop.ini"),
+        ] {
+            fs::write(file, b"fixture; not executable").unwrap();
+        }
+        let discover = |added: &[PathBuf]| {
+            discover_sources(added, [(menu.clone(), true), (desk.clone(), false)], || {
+                vec![Entry::packaged("Fixture!App", "Fixture Store".into())]
+            })
+        };
+        let entries = discover(std::slice::from_ref(&imported));
+        assert_eq!(entries.iter().filter(|e| e.title == "Demo").count(), 2);
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e.path == ignored || e.path == desk.join("desktop.ini"))
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.kind == Kind::Packaged && e.title == "Fixture Store")
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.kind == Kind::Directory && e.title == "作品.v2")
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.kind == Kind::File && e.path == imported && e.available)
+        );
+        assert!(discover_entry(wrong.clone()).is_none());
+        let previous = discover_entry(imported.clone()).unwrap();
+        let occupied = discover_entry(menu_app).unwrap();
+        let mut lib = Library::default();
+        lib.apply_pick(&entries, None, &previous).unwrap();
+        lib.aliases.insert(previous.id.clone(), "keep old".into());
+        lib.aliases.insert(occupied.id.clone(), "keep other".into());
+        lib.order = vec![previous.id.clone(), occupied.id.clone()];
+        lib.save(&state).unwrap();
+        let bytes = fs::read(state.join(FILE)).unwrap();
+        assert!(
+            lib.apply_pick(&entries, Some(&previous), &occupied)
+                .is_err()
+        );
+        lib.save(&state).unwrap();
+        assert_eq!(
+            fs::read(state.join(FILE)).unwrap(),
+            bytes,
+            "rejected repair altered state"
+        );
+        fs::rename(&imported, &wrong).unwrap();
+        assert!(
+            discover_entry(imported.clone()).is_none(),
+            "stale picker target was accepted"
+        );
+        let catalog = discover(&lib.added);
+        assert!(
+            catalog.iter().any(|e| e.id == previous.id && !e.available),
+            "a vanished historical import must remain repairable"
+        );
+        let replacement = discover_entry(wrong.clone()).unwrap();
+        lib.apply_pick(&catalog, Some(&previous), &replacement)
+            .unwrap();
+        lib.save(&state).unwrap();
+        let reopened = Library::load(&state).unwrap();
+        assert_eq!(reopened.added, [wrong.clone()]);
+        assert_eq!(
+            reopened.order,
+            [replacement.id.clone(), occupied.id.clone()]
+        );
+        assert_eq!(reopened.aliases[&occupied.id], "keep other");
+        assert_eq!(reopened.aliases[&replacement.id], "keep old");
+        assert!(reopened.excluded.contains(&previous.id));
+        assert!(!reopened.excluded.contains(&replacement.id));
+        assert_eq!(fs::read(wrong).unwrap(), b"fixture; not executable");
+        let chosen = discover_entry(dotted.clone()).unwrap();
+        let mut lib = reopened;
+        lib.apply_pick(&entries, None, &chosen).unwrap();
+        lib.save(&state).unwrap();
+        fs::remove_dir(&dotted).unwrap();
+        let reopened = Library::load(&state).unwrap();
+        let mut indexed = discover(&reopened.added);
+        reopened.prepare(&mut indexed);
+        let missing = indexed.iter().find(|e| e.id == chosen.id).unwrap();
+        assert!(!missing.available && missing.kind == Kind::Directory);
+        assert_eq!(missing.title, "作品.v2");
+        assert!(missing.rank("v2").is_some());
+    }
+
+    #[test]
+    fn two_catalog_owners_must_reload_before_reapplying_an_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let mut first = Library::load(root.path()).unwrap();
+        let mut second = Library::load(root.path()).unwrap();
+        first.aliases.insert("app:a".into(), "first".into());
+        first.save(root.path()).unwrap();
+        second.aliases.insert("app:b".into(), "second".into());
+        assert!(second.save(root.path()).is_err());
+        assert!(second.reload_changed(root.path()).unwrap());
+        assert_eq!(second.aliases["app:a"], "first");
+        assert!(!second.aliases.contains_key("app:b"));
+        second.aliases.insert("app:b".into(), "second".into());
+        second.save(root.path()).unwrap();
+        assert!(first.reload_changed(root.path()).unwrap());
+        assert_eq!(first.aliases["app:a"], "first");
+        assert_eq!(first.aliases["app:b"], "second");
+        assert!(!first.reload_changed(root.path()).unwrap());
+    }
 
     #[test]
     fn matches_original_chinese_index_and_pwa_identity_without_altering_launch() {

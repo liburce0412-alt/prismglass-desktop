@@ -2247,6 +2247,16 @@ impl Host<'_> {
         }
         Ok(())
     }
+    fn backdrop_screen(&self, bounds: RECT) -> Option<usize> {
+        crate::backdrop_layout::source_monitor(
+            [bounds.left, bounds.top, bounds.right, bounds.bottom],
+            self.screens.iter().map(|screen| {
+                let area = screen.display.bounds;
+                [area.left, area.top, area.right, area.bottom]
+            }),
+        )
+    }
+
     fn refresh_settings_glass(&mut self, now: Instant) -> Result<()> {
         let Some(prefs) = self.tools.preferences_hero() else {
             return Ok(());
@@ -2258,11 +2268,8 @@ impl Host<'_> {
         if now < self.hero_next {
             return Ok(());
         }
-        let center = POINT {
-            x: bounds.left + (bounds.right - bounds.left) / 2,
-            y: bounds.top + (bounds.bottom - bounds.top) / 2,
-        };
-        let Some(index) = self.at(center) else {
+        let Some(index) = self.backdrop_screen(bounds) else {
+            self.hero_key = None;
             return Ok(());
         };
         let screen = &self.screens[index];
@@ -2283,13 +2290,7 @@ impl Host<'_> {
     }
 
     fn refresh_tool_glass(&self, now: Instant) -> Option<Instant> {
-        let screen_for = |area: RECT| {
-            let midpoint = POINT {
-                x: area.left + (area.right - area.left) / 2,
-                y: area.top + (area.bottom - area.top) / 2,
-            };
-            self.at(midpoint).map(|index| &self.screens[index])
-        };
+        let screen_for = |area: RECT| self.backdrop_screen(area).map(|index| &self.screens[index]);
         if let Some(center) = self.tools.app_center_surface()
             && let Some(area) = center.backdrop_bounds()
             && let Some(screen) = screen_for(area)
@@ -2339,13 +2340,16 @@ impl Host<'_> {
         let graphics = self.graphics.clone();
         let monitors = self.screens.iter().map(|screen| {
             let bounds = screen.display.bounds;
-            (to_rect(bounds), screen.window_glass(bounds, self.theme).snapshot())
+            ([bounds.left, bounds.top, bounds.right, bounds.bottom],
+                screen.window_glass(bounds, self.theme).snapshot())
         }).collect::<Vec<_>>();
         dock_settings_ui::dialog_backdrops(move |area| {
             let (w, h) = size(area);
-            let x = area.left as f64 + f64::from(w) * 0.5;
-            let y = area.top as f64 + f64::from(h) * 0.5;
-            let (_, snapshot) = monitors.iter().find(|(r, _)| r.contains(x, y))?;
+            let index = crate::backdrop_layout::source_monitor(
+                [area.left, area.top, area.right, area.bottom],
+                monitors.iter().map(|(r, _)| *r),
+            )?;
+            let (_, snapshot) = &monitors[index];
             let frame = snapshot.frame([area.left as f32, area.top as f32]);
             let image = Screen::render_panel(&graphics, area, frame, 0., 0.)?;
             crate::app_center::GlassBackdrop::new(w as i32, h as i32, &image)

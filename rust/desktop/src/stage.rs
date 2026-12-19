@@ -25,7 +25,7 @@ use windows::{
 };
 
 use crate::{
-    Result,
+    Result, stage_policy::StandaloneLayout,
     window_recovery::{Position, Recovery, restore_placement},
 };
 
@@ -262,8 +262,7 @@ struct Transition {
 struct Group {
     monitor: isize,
     members: Vec<isize>,
-    // Split members use the recorded standalone shape, not the last tiled size.
-    standalone: bool,
+    standalone: StandaloneLayout,
 }
 
 #[derive(Default)]
@@ -346,7 +345,9 @@ impl Stage {
             .retain(|_, group| self.groups.contains_key(group));
         self.windows.extend(captured);
         self.id += 1;
-        self.groups.insert(self.id, Group { monitor, members, standalone: false });
+        self.groups.insert(self.id, Group {
+            monitor, members, standalone: StandaloneLayout::default(),
+        });
         Ok(self.id)
     }
 
@@ -367,7 +368,9 @@ impl Stage {
         let saved = placement(hwnd)?;
         self.windows.insert(key, Original { hwnd, identity, placement: saved, applied: None });
         self.id += 1;
-        self.groups.insert(self.id, Group { monitor, members: vec![key], standalone: false });
+        self.groups.insert(self.id, Group {
+            monitor, members: vec![key], standalone: StandaloneLayout::default(),
+        });
         Ok(())
     }
 
@@ -402,7 +405,9 @@ impl Stage {
         let first_group = self.id + 1;
         for key in detached {
             self.id += 1;
-            self.groups.insert(self.id, Group { monitor, members: vec![key], standalone: true });
+            self.groups.insert(self.id, Group {
+                monitor, members: vec![key], standalone: StandaloneLayout::pending(),
+            });
         }
         Ok((first_group, HWND(first as _)))
     }
@@ -480,7 +485,9 @@ impl Stage {
                     group.monitor = monitor;
                 } else {
                     group.members.retain(|key| !members.contains(key));
-                    additions.push(Group { monitor, members, standalone: false });
+                    additions.push(Group {
+                        monitor, members, standalone: StandaloneLayout::default(),
+                    });
                 }
             }
         }
@@ -550,11 +557,22 @@ impl Stage {
         work: RECT,
         members: &[HWND],
     ) -> std::result::Result<Vec<RECT>, &'static str> {
-        if self.groups[&group].standalone && let [member] = members {
-            let saved = self.windows[&(member.0 as isize)].placement;
-            layout::arrange_from(work, members, self.options, Some(saved))
-        } else {
-            layout::arrange(work, members, self.options)
+        let saved = match members {
+            [member] => self.groups[&group]
+                .standalone
+                .saved(self.windows[&(member.0 as isize)].placement),
+            _ => None,
+        };
+        match saved {
+            Some(placement) => layout::arrange_from(work, members, self.options, Some(placement)),
+            None => layout::arrange(work, members, self.options),
+        }
+    }
+
+    fn finish_switch(&mut self, id: u32, monitor: isize, placed: bool) {
+        if let Some(group) = self.groups.get_mut(&id).filter(|group| group.monitor == monitor) {
+            group.standalone.finish(placed);
+            self.active.insert(monitor, id);
         }
     }
 
@@ -770,13 +788,11 @@ impl Stage {
                 Err(_) => self.skipped += 1,
             }
         }
-        if self
-            .groups
-            .get(&animation.active)
-            .is_some_and(|group| group.monitor == animation.monitor)
-        {
-            self.active.insert(animation.monitor, animation.active);
-        }
+        self.finish_switch(
+            animation.active,
+            animation.monitor,
+            animation.motions.iter().any(|motion| !motion.preserve),
+        );
         Ok(false)
     }
 
@@ -1282,7 +1298,7 @@ mod singleton_tests {
         assert_eq!(stage.members(selected), vec![b.0]);
         assert_eq!(stage.members(merged), vec![a.0]);
         assert_eq!(stage.group_of(c.0), spare);
-        assert!(stage.groups[&selected].standalone);
+        assert!(stage.groups[&selected].standalone.saved(()).is_some());
         assert!(stage.split_into_singletons(&[b.0], work).is_err());
         assert!(stage.active_on(work).is_none());
         for (hwnd, prior) in [a.0, b.0, c.0].into_iter().zip(initial) {
@@ -1349,7 +1365,21 @@ mod singleton_tests {
             assert!(close_rect(window_rect(hwnd)?, tile), "planning moved the HWND");
         }
         assert_eq!(window_rect(c.0)?, c0);
-        assert!(!stage.groups[&spare].standalone);
+        assert!(stage.groups[&spare].standalone.saved(()).is_none());
+
+        // The native window below simulates a same-monitor move/resize
+        // after a first completed layout. No recovery helper or system
+        // input is needed to update this owned test window.
+        let monitor = work_monitor(work).ok_or("fixture monitor missing")?;
+        stage.finish_switch(detached, monitor, false); // Bounds not accepted: still pending.
+        assert!(close_rect(stage.plan_layout(detached, work, &[b.0])?[0], b0));
+        stage.finish_switch(detached, monitor, true);
+        unsafe {
+            SetWindowPos(b.0, None, 218, 163, 323, 199, SWP_NOACTIVATE | SWP_NOZORDER)?;
+        }
+        let manually_changed = window_rect(b.0)?;
+        assert!(!close_rect(manually_changed, b0));
+        assert!(close_rect(stage.plan_layout(detached, work, &[b.0])?[0], manually_changed));
 
         // Closing either side must purge only its group. With only the spare
         // left and 'remember' selected, actual activation needs no placement

@@ -6,14 +6,40 @@ pub(crate) fn can_stage(style: u32) -> bool {
     style & MINIMIZE_BOX == MINIMIZE_BOX
 }
 
+/// A split requests the previous standalone placement for one completed
+/// layout. Afterward a same-monitor move/resize should use live placement
+/// rather than replaying the old pre-split geometry on each activation.
+#[derive(Default)]
+pub(crate) struct StandaloneLayout(bool);
+
+impl StandaloneLayout {
+    pub(crate) const fn pending() -> Self {
+        Self(true)
+    }
+
+    pub(crate) fn saved<T>(&self, placement: T) -> Option<T> {
+        self.0.then_some(placement)
+    }
+
+    pub(crate) fn finish(&mut self, applied: bool) {
+        if applied {
+            self.0 = false;
+        }
+    }
+}
+
 /// Release 2.0.1 restores the standalone placement for both halves when
 /// detaching a member from a pair. A different singleton on the same screen
 /// must not start using a historical placement as a result of this split.
-pub(crate) fn detach_members(members: &mut Vec<isize>, selected: &[isize], use_saved: &mut bool) {
+pub(crate) fn detach_members(
+    members: &mut Vec<isize>,
+    selected: &[isize],
+    standalone: &mut StandaloneLayout,
+) {
     let before = members.len();
     members.retain(|key| !selected.contains(key));
     if before > 1 && members.len() == 1 {
-        *use_saved = true;
+        *standalone = StandaloneLayout::pending();
     }
 }
 
@@ -58,10 +84,27 @@ mod tests {
             (vec![8], vec![2], false, vec![8], false),
             (vec![8], vec![2], true, vec![8], true),
         ] {
-            let (mut group, mut saved) = (members, previous);
+            let (mut group, mut saved) = (members, StandaloneLayout(previous));
             detach_members(&mut group, &selected, &mut saved);
-            assert_eq!((group, saved), (expected, use_saved));
+            assert_eq!((group, saved.0), (expected, use_saved));
         }
+    }
+
+    #[test]
+    fn completed_split_uses_manually_changed_placement_on_next_activation() {
+        let before_merge = [100, 100, 320, 250];
+        let tiled = [55, 52, 399, 332];
+        let manually_changed = [260, 192, 581, 391];
+
+        let mut standalone = StandaloneLayout::pending();
+        assert_eq!(standalone.saved(before_merge).unwrap_or(tiled), before_merge);
+        standalone.finish(false); // Interrupted/preserved: no new bounds applied.
+        assert_eq!(standalone.saved(before_merge).unwrap_or(tiled), before_merge);
+        standalone.finish(true);
+        assert_eq!(
+            standalone.saved(before_merge).unwrap_or(manually_changed),
+            manually_changed,
+        );
     }
 
     #[test]

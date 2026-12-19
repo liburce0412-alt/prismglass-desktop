@@ -5,6 +5,8 @@ mod startup;
 #[cfg(any(windows, test))]
 mod backdrop_policy;
 #[cfg(any(windows, test))]
+mod backdrop_layout;
+#[cfg(any(windows, test))]
 mod backdrop_refresh;
 #[cfg(any(windows, test))]
 mod appearance_file;
@@ -31,6 +33,10 @@ mod apps;
 mod backlight;
 #[cfg(any(windows, test))]
 mod calculator;
+#[cfg(any(windows, test))]
+mod catalog_selection;
+#[cfg(any(windows, test))]
+mod catalog_store;
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]

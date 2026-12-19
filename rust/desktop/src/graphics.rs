@@ -1920,6 +1920,56 @@ mod initial_backdrop_tests {
     use super::*;
 
     #[test]
+    fn generated_monitor_sources_keep_negative_origin_crop_and_never_mix_colors() -> Result<()> {
+        let _apartment = Apartment::new()?;
+        let gpu = Graphics::new()?;
+        let material = crate::graphics::OpticalMaterial::default();
+        let deliberately_wrong_reference = gpu.reference_wallpaper(Theme::Astro)?;
+        let screens = [
+            ([-104, -24, -56, 12], 1.5, [[7u8, 48, 12, 255], [23, 230, 38, 255]]),
+            ([0, 0, 48, 36], 1., [[145, 22, 207, 255], [244, 181, 35, 255]]),
+        ];
+        for (bounds, dpi, palette) in screens {
+            let [x0, y0, x1, y1] = bounds;
+            let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+            let source: Vec<u8> = (0..h).flat_map(|y| {
+                (0..w).flat_map(move |x| palette[((x / 6 + y / 6) % 2) as usize])
+            }).collect();
+            let wallpaper = gpu.upload_wallpaper(Wallpaper {
+                width: w, height: h, pixels: source.clone(),
+                transform: [1., 1., 0., 0.], border: [0.; 3], tile: false,
+                origin: "generated monitor stripe fixture",
+            })?;
+            let scene = crate::graphics::GlassScene::new(Some(&wallpaper), &deliberately_wrong_reference,
+                [x0 as f32, y0 as f32, w as f32, h as f32]);
+            let render = |origin: [f32; 2], width: u32, height: u32| -> Result<Vec<u8>> {
+                let mut sample = crate::graphics::GlassFrame::new(scene, origin, dpi, Theme::Astro, &material);
+                // Same unfiltered path used to export monitor wallpaper for WebView.
+                sample.strength = 0.;
+                gpu.glass_bgra(width, height, &sample, &[
+                    crate::graphics::GlassRegion::rounded([-12., -12., width as f32 + 24., height as f32 + 24.], 0.),
+                ])
+            };
+            let close_bytes = |actual: &[u8], expected: &[u8], context: &str| {
+                assert_eq!(actual.len(), expected.len());
+                let max = actual.iter().zip(expected).map(|(&a, &b)| a.abs_diff(b)).max().unwrap_or(0);
+                assert!(max <= 1, "synthetic {bounds:?} Windows GPU {context}: max channel difference {max}");
+            };
+            let whole = render([x0 as f32, y0 as f32], w, h)?;
+            close_bytes(&whole, &source, "front source selection");
+            let [dx, dy, width, height] = [10u32, 7, 24, 19];
+            let crop = render([x0 as f32 + dx as f32, y0 as f32 + dy as f32], width, height)?;
+            let mut cropped = Vec::new();
+            for row in dy..dy + height {
+                let start = ((row * w + dx) * 4) as usize;
+                cropped.extend_from_slice(&whole[start..start + (width * 4) as usize]);
+            }
+            close_bytes(&crop, &cropped, "cropped pane");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn native_startup_and_theme_replay_cannot_draw_fixture_scenery_by_default() -> Result<()> {
         let _apartment = Apartment::new()?;
         let gpu = Graphics::new()?;
