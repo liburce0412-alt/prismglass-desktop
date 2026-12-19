@@ -59,10 +59,13 @@
     Object.keys(base).forEach(function (field) { result[field] = base[field]; });
     var row = parameters(custom ? custom.parameters : record(overrides) && owns.call(overrides, baseKey) ? overrides[baseKey] : null);
     Object.keys(row).forEach(function (field) { result[field] = row[field]; if (row[field] !== base[field]) changed = true; });
+    if (custom && custom.model === 'serpantinum') result.model = 'serpantinum';
+    // A model choice changes the optics even if every numeric slider still
+    // matches classic I. Plain I and its unedited aliases retain the old path.
+    changed = changed || result.model !== base.model;
     result.key = custom ? custom.id : baseKey; result.baseKey = baseKey; result.customized = changed; result.legacy = baseKey === 'I' && !changed;
     if (result.tintMin > result.tintMax) { var lower = result.tintMax; result.tintMax = result.tintMin; result.tintMin = lower; }
     if (custom && typeof custom.name === 'string' && custom.name.trim()) result.name = custom.name.trim().slice(0, 48);
-    if (custom && custom.model === 'serpantinum') result.model = 'serpantinum';
     result.tint = [result.tintR, result.tintG, result.tintB, result.tintOpacity];
     return result;
   }

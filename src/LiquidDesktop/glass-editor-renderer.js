@@ -211,7 +211,7 @@ void main(){
     }
     function spring(region, name, goal, seconds) {
       const velocity = name + 'Velocity';
-      if (reduced.matches) { region[name] = goal; region[velocity] = 0; return; }
+      if (options.reducedMotion || reduced.matches) { region[name] = goal; region[velocity] = 0; return; }
       const omega = name === 'press' ? 32 : 22, delta = region[name] - goal, c = region[velocity] + omega * delta, decay = Math.exp(-omega * seconds);
       region[name] = goal + (delta + c * seconds) * decay; region[velocity] = (region[velocity] - omega * c * seconds) * decay;
       if (Math.abs(region[name] - goal) < .0005 && Math.abs(region[velocity]) < .01) { region[name] = goal; region[velocity] = 0; }
@@ -226,7 +226,7 @@ void main(){
       let changing = false;
       const ink = options.textTheme === 'Astro' ? 2 : options.textTheme === 'Sky' ? 1 : 0;
       for (const region of regions) {
-        const inside = point.x >= region.x && point.x <= region.x + region.width && point.y >= region.y && point.y <= region.y + region.height;
+        const inside = options.interaction > 0 && point.x >= region.x && point.x <= region.x + region.width && point.y >= region.y && point.y <= region.y + region.height;
         spring(region, 'hover', inside ? 1 : 0, seconds); spring(region, 'press', inside && point.down ? 1 : 0, seconds);
         changing = changing || Math.abs(region.hoverVelocity) > .01 || Math.abs(region.pressVelocity) > .01;
         const material = materialFor(region.preset); gl.bufferSubData(gl.ARRAY_BUFFER, 0, region.vertices);
@@ -295,6 +295,7 @@ void main(){
       if (next.textTheme === 'Sky' || next.textTheme === 'Astro') options.textTheme = next.textTheme;
       for (const name of ['refraction', 'blur', 'interaction']) if (Number.isFinite(Number(next[name]))) options[name] = clamp(Number(next[name]), 0, 3);
       if (typeof next.motion === 'boolean') options.motion = next.motion;
+      if (typeof next.reducedMotion === 'boolean') options.reducedMotion = next.reducedMotion;
       if (Object.prototype.hasOwnProperty.call(next, 'overrides')) { options.overrides = presets.normalizeOverrides(next.overrides); materialCache.clear(); }
       if (Object.prototype.hasOwnProperty.call(next, 'presets')) { options.presets = Array.isArray(next.presets) ? next.presets.slice(0, 64) : []; materialCache.clear(); }
       if (typeof next.suspended === 'boolean') { options.suspended = next.suspended; if (options.suspended) { cancelAnimationFrame(request); request = 0; } }

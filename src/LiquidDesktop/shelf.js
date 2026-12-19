@@ -38,7 +38,33 @@
  $('panel').addEventListener('pointerenter',()=>{clearTimeout(hoverTimer);cancelClose();});$('panel').addEventListener('pointerleave',closeLater);$('panel').addEventListener('pointerdown',()=>{clearTimeout(hoverTimer);cancelClose();pinned=true;action('pin');});document.querySelectorAll('[data-system]').forEach(el=>el.onclick=()=>action('system',el.dataset.system));$('close').onclick=()=>action('close');$('browse').onclick=()=>{page('files');action('home');};for(const id of ['back','up','home','pick','more','explorer','copy'])$(id).onclick=()=>{if(['back','up','home','pick'].includes(id)){$('filter').value='';clearTimeout(filterTimer);}action(id);};
  $('quota-refresh').onclick=()=>action('quota-refresh');
  $('note-save').onclick=()=>action('note-save',$('note-text').value);$('note-text').oninput=()=>{action('note-dirty');$('message').textContent='有未保存的修改';summary('notes','未保存');};$('task-form').onsubmit=e=>{e.preventDefault();const value=$('task-input').value.trim();if(value){action('task-add',value);$('task-input').value='';}};$('countdown-form').onsubmit=e=>{e.preventDefault();post({action:'countdown-save',value:$('countdown-title').value,date:$('countdown-date').value});};
- $('link-form').onsubmit=e=>{e.preventDefault();post({action:'link-add',value:$('link-name').value,url:$('link-url').value});};$('link-restore').onclick=()=>action('link-restore');
+ let editingLink=null, linkSavePending=false;
+ function pendingLinkSave(waiting){
+  linkSavePending=waiting;
+  for(const id of ['link-submit','link-cancel','link-name','link-url'])$(id).disabled=waiting;
+ }
+ function finishLinkEdit(){
+  editingLink=null;pendingLinkSave(false);
+  $('link-submit').textContent='添加';$('link-submit').disabled=false;$('link-cancel').hidden=true;
+  $('link-name').value='';$('link-url').value='';
+ }
+ function editLink(link){
+  if(editingLink){$('message').textContent='请先保存或取消当前链接修改';return;}
+  editingLink={...link};
+  $('link-submit').textContent='保存修改';$('link-cancel').hidden=false;
+  $('link-name').value=link.name;$('link-url').value=link.url;
+  $('link-name').focus();
+ }
+ $('link-form').onsubmit=e=>{
+  e.preventDefault();
+  if(linkSavePending)return;
+  if(!editingLink){post({action:'link-add',value:$('link-name').value,url:$('link-url').value});return;}
+  pendingLinkSave(true);
+  post({action:'link-edit',value:editingLink.id,previousName:editingLink.name,previousUrl:editingLink.url,
+   title:$('link-name').value,url:$('link-url').value});
+ };
+ $('link-cancel').onclick=()=>{finishLinkEdit();$('message').textContent='已取消修改';};
+ $('link-restore').onclick=()=>action('link-restore');
  $('calculator-form').onsubmit=e=>{e.preventDefault();try{const result=String(calculate($('calculator-input').value));$('calculator-result').textContent=result;summary('calculator','= '+result);$('calculator-result').classList.remove('invalid');}catch(error){$('calculator-result').textContent=error.message;$('calculator-result').classList.add('invalid');}};
  document.querySelectorAll('[data-key]').forEach(button=>button.onclick=()=>{const input=$('calculator-input'),key=button.dataset.key;if(key==='clear'){input.value='';$('calculator-result').textContent='0';summary('calculator','四则运算');$('calculator-result').classList.remove('invalid');}else if(key==='back'){const start=input.selectionStart,end=input.selectionEnd;input.setRangeText('',start===end?Math.max(0,start-1):start,end,'end');}else if(input.value.length<240)input.setRangeText(key,input.selectionStart,input.selectionEnd,'end');input.focus();});
  $('filter').addEventListener('input',()=>{clearTimeout(filterTimer);filterTimer=setTimeout(()=>action('filter',$('filter').value),240);});
@@ -51,7 +77,25 @@
   const pending=(state.tasks||[]).filter(task=>!task.done).length;summary('tasks',pending?pending+' 项待办':'暂无待办');summary('links',state.links?.length?state.links.length+' 个网址':'未添加');
   if(state.countdownDate){const parts=state.countdownDate.split('-').map(Number),now=new Date(),days=Math.round((Date.UTC(parts[0],parts[1]-1,parts[2])-Date.UTC(now.getFullYear(),now.getMonth(),now.getDate()))/86400000);summary('countdown',Number.isFinite(days)?days>0?days+' 天后':days<0?Math.abs(days)+' 天前':'就是今天':'设置日期');}else summary('countdown','设置日期');
   const hidden=state.hiddenCards||[];arrange(hidden,state.cardOrder||[]);$('manage-list').replaceChildren();const heading=text=>{const label=document.createElement('h3');label.className='manage-heading';label.textContent=text;$('manage-list').append(label);};window.PrismCursorSettings?.update(state.cursor,state.cursorScale);heading('右侧 · 桌面空间');for(const name of Object.keys(titles).filter(key=>!['manage','files'].includes(key))){const button=document.createElement('button');button.className='manage-row';button.setAttribute('aria-pressed',String(!hidden.includes(name)));const label=document.createElement('span');label.textContent=titles[name];button.append(label,document.createElement('i'));button.onclick=()=>action('card-toggle',name);$('manage-list').append(button);}heading('左侧 · 桌面组件');const leftTitles={network:'网络与电池',Weather:'天气',Music:'音乐',Focus:'专注',Folders:'常用位置',System:'性能',Tools:'工具',Life:'生活'};for(const [name,title] of Object.entries(leftTitles)){const button=document.createElement('button');button.className='manage-row';button.setAttribute('aria-pressed',String(!(state.hiddenLeftCards||[]).includes(name)));const label=document.createElement('span');label.textContent=title;button.append(label,document.createElement('i'));button.onclick=()=>action('left-card-toggle',name);$('manage-list').append(button);}
-  $('links-list').replaceChildren();for(const link of state.links||[]){const row=document.createElement('div');row.className='link-row';const open=document.createElement('button');open.className='link-open';const label=document.createElement('span'),url=document.createElement('small');label.textContent=link.name;url.textContent=link.url;open.append(label,url);open.title=link.url;open.onclick=()=>action('link-open',link.id);const remove=document.createElement('button');remove.className='link-remove';remove.textContent='×';remove.setAttribute('aria-label','移除 '+link.name);remove.onclick=()=>action('link-remove',link.id);row.append(open,remove);$('links-list').append(row);}$('links-empty').hidden=!!state.links?.length;$('link-restore').hidden=!state.removedLink;$('link-restore').textContent=state.removedLink?'恢复：'+state.removedLink.name:'恢复最近移除的链接';
+  $('links-list').replaceChildren();
+  for(const link of state.links||[]){
+   const row=document.createElement('div');row.className='link-row';
+   const open=document.createElement('button');open.className='link-open';
+   const label=document.createElement('span'),url=document.createElement('small');
+   label.textContent=link.name;url.textContent=link.url;open.append(label,url);
+   open.title=link.url;open.onclick=()=>action('link-open',link.id);
+   if(state.linkEdit){
+    const edit=document.createElement('button');edit.className='link-remove';edit.textContent='✎';
+    edit.setAttribute('aria-label','编辑 '+link.name);edit.onclick=()=>editLink(link);
+    row.append(open,edit);
+   }else row.append(open);
+   const remove=document.createElement('button');remove.className='link-remove';remove.textContent='×';
+   remove.setAttribute('aria-label','移除 '+link.name);remove.onclick=()=>action('link-remove',link.id);
+   row.append(remove);$('links-list').append(row);
+  }
+  $('links-empty').hidden=!!state.links?.length;
+  $('link-restore').hidden=!state.removedLink;
+  $('link-restore').textContent=state.removedLink?'恢复：'+state.removedLink.name:'恢复最近移除的链接';
  }
  window.chrome?.webview?.addEventListener('message',event=>{const m=event.data;
   if(m.type==='layout'){const previous=layout;layout=m;selectionElement=null;document.body.dataset.theme=m.theme;document.documentElement.style.setProperty('--scale',m.scale);glass(true);if(!previous||previous.wallpaper!==m.wallpaper)receiveGlass?.({type:'wallpaper',version:m.wallpaper,file:m.wallpaperFile});wake();}
@@ -59,7 +103,12 @@
   else if(m.type==='cursor-settings')window.PrismCursorSettings?.update(m.settings,m.scale,m.busy);
   else if(m.type==='quota')quota(m.snapshot,m.busy);
   else if(m.type==='loading'){busy=true;$('status').textContent='正在读取…';$('more').disabled=true;}
-  else if(m.type==='error'||m.type==='saved'){if(!m.scope||m.scope===mode||m.scope==='cursor'&&mode==='manage')$('message').textContent=m.scope==='notes'&&m.type==='saved'&&m.text!==$('note-text').value?'新草稿未保存':m.message;if(m.type==='saved'&&m.scope==='notes')summary('notes',m.text===$('note-text').value?'已保存':'未保存');}
+  else if(m.type==='error'||m.type==='saved'){
+   if(m.action==='link-edit'&&linkSavePending){
+    if(m.type==='saved')finishLinkEdit();
+    else pendingLinkSave(false);
+   }
+if(!m.scope||m.scope===mode||m.scope==='cursor'&&mode==='manage')$('message').textContent=m.scope==='notes'&&m.type==='saved'&&m.text!==$('note-text').value?'新草稿未保存':m.message;if(m.type==='saved'&&m.scope==='notes')summary('notes',m.text===$('note-text').value?'已保存':'未保存');}
   else if(m.type==='notes'){$('note-text').value=m.text;summary('notes',m.text.trim()?'已记录':'空白便笺');}
   else if(m.type==='local-state'){const s=m.state;utilities(s);$('tasks-list').replaceChildren();for(const task of s.tasks){const button=document.createElement('button');button.className='task'+(task.done?' done':'');button.innerHTML='<i></i><span></span>';button.querySelector('span').textContent=task.text;button.setAttribute('aria-label',(task.done?'标记未完成：':'完成：')+task.text);button.onclick=()=>action('task-toggle',task.id);$('tasks-list').append(button);}$('tasks-empty').hidden=s.tasks.length>0;$('countdown-title').value=s.countdownTitle;$('countdown-date').value=s.countdownDate;if(s.countdownDate){const today=new Date(),parts=s.countdownDate.split('-').map(Number);const targetDate=Date.UTC(parts[0],parts[1]-1,parts[2]),todayDate=Date.UTC(today.getFullYear(),today.getMonth(),today.getDate()),days=Math.round((targetDate-todayDate)/86400000);$('countdown-name').textContent=s.countdownTitle;$('countdown-days').textContent=Math.abs(days);$('countdown-label').textContent=days>0?'天后到来':days<0?'天前已到来':'就是今天';}}
   else if(m.type==='page'){
