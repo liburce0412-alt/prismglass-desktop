@@ -694,6 +694,45 @@ fn windows_drag_to_second_active_monitor_and_restore_owned_layout() {
 }
 
 #[test]
+fn year_dots_reports_calendar_and_its_physical_center_to_the_sidebar_owner() {
+    let _window = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = WidgetOptions::new(dir.path().into());
+    let (send, receive) = mpsc::channel();
+    options.open_rail = Some(Box::new(move |kind, center| {
+        let _ = send.send((kind, [center.x, center.y]));
+    }));
+    let _private = PrivateDesktop::new(&mut options).unwrap();
+    let handle = start(options).unwrap();
+    handle.show_widget(Kind::YearDots).unwrap();
+    wait_until(|| visibility(&handle, Kind::YearDots));
+    let year = frame(&handle, Kind::YearDots).unwrap().0;
+    let mut bounds = RECT::default();
+    unsafe { GetWindowRect(year, &mut bounds) }.unwrap();
+    click_year_dots_calendar(year);
+    let (kind, point) = receive.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(kind, Kind::Calendar);
+    assert_eq!(point, [
+        bounds.left + (bounds.right - bounds.left) / 2,
+        bounds.top + (bounds.bottom - bounds.top) / 2,
+    ]);
+    assert!(!visibility(&handle, Kind::Calendar));
+    handle.close().unwrap();
+    handle.wait().unwrap();
+}
+
+fn click_year_dots_calendar(hwnd: HWND) {
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let x = (178 * dpi / 96) as isize;
+    let y = (176 * dpi / 96) as isize;
+    let at = LPARAM((y << 16) | x);
+    unsafe {
+        SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at));
+        SendMessageW(hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(at));
+    }
+}
+
+#[test]
 fn year_dots_calendar_button_opens_without_toggling_an_existing_calendar_off() {
     let _window = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = tempfile::tempdir().unwrap();
@@ -703,20 +742,10 @@ fn year_dots_calendar_button_opens_without_toggling_an_existing_calendar_off() {
     handle.show_widget(Kind::YearDots).unwrap();
     wait_until(|| visibility(&handle, Kind::YearDots));
     let year = frame(&handle, Kind::YearDots).unwrap().0;
-    let click_calendar = || {
-        let dpi = unsafe { GetDpiForWindow(year) }.max(96);
-        let x = (178 * dpi / 96) as isize;
-        let y = (176 * dpi / 96) as isize;
-        let at = LPARAM((y << 16) | x);
-        unsafe {
-            SendMessageW(year, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at));
-            SendMessageW(year, WM_LBUTTONUP, Some(WPARAM(0)), Some(at));
-        }
-    };
-    click_calendar();
+    click_year_dots_calendar(year);
     wait_until(|| visibility(&handle, Kind::Calendar));
     let original = frame(&handle, Kind::Calendar).unwrap().0;
-    click_calendar();
+    click_year_dots_calendar(year);
     // The mouse messages have been dispatched synchronously to the widget
     // thread. A broken toggle would have persisted disabled and hidden it.
     assert!(visibility(&handle, Kind::Calendar));
