@@ -7,6 +7,14 @@ use windows::{
 };
 
 #[test]
+fn calendar_uses_the_programmatic_left_sidebar_page_only() {
+    assert_eq!(name(false, CALENDAR, false), Some("calendar"));
+    assert_eq!(name(true, CALENDAR, false), None);
+    assert!(!CardOrder::default().sides[0].contains(&CALENDAR));
+    assert_eq!(LEFT[CALENDAR].title, "日历");
+}
+
+#[test]
 fn sidebar_hit_mask_respects_all_four_corners_on_a_left_monitor() {
     let rect = RECT {
         left: -960,

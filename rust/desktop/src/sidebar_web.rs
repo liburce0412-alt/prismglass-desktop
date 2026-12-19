@@ -381,6 +381,7 @@ pub(super) fn name(right: bool, i: usize, both: bool) -> Option<&'static str> {
         (false, 5) => Some("system"),
         (false, 6) => Some("tools"),
         (false, 7) => Some("life"),
+        (false, CALENDAR) => Some("calendar"),
         (true, 0) => Some("quota"),
         (true, 2) => Some("notes"),
         (true, 3) => Some("tasks"),
@@ -445,6 +446,7 @@ impl Rail {
             })();
             if let Err(error) = result {
                 eprintln!("Sidebar · {error} · using native controls");
+                self.calendar_unavailable();
                 self.web_root = None;
                 self.page = None;
                 self.page_height = None;

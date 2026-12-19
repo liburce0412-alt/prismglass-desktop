@@ -2675,6 +2675,9 @@ impl Host<'_> {
                         now,
                     )?
             };
+            if self.screens[index].take_calendar_fallback() {
+                self.show_calendar_card()?;
+            }
             if let Some(mut transition) = self.screens[index].dock_transition.take() {
                 match transition.advance(now) {
                     Ok(true) => {
@@ -3949,7 +3952,8 @@ impl Host<'_> {
                     self.apply_calculator(key)?;
                 }
             }
-            502..=506 | 508 | 510 | 512..=513 => {
+            513 => self.open_calendar(index)?,
+            502..=506 | 508 | 510 | 512 => {
                 use prismglass_widgets::WidgetKind::*;
                 let kind = match command {
                     502 => Battery,
@@ -3959,8 +3963,7 @@ impl Host<'_> {
                     506 => Hourglass,
                     508 => Folders,
                     510 => System,
-                    512 => Moon,
-                    _ => Calendar,
+                    _ => Moon,
                 };
                 self.tools.show_widget(
                     self.owner.0,
@@ -4829,9 +4832,12 @@ impl Host<'_> {
                     .sync_widgets(&self.data_root, self.theme, self.reduced)
             }
             Event::WidgetRail(kind, center) => {
-                if let Some(&kind)=prismglass_widgets::WidgetKind::ALL.get(kind)
-                    && let Some(index)=self.at(center) {
-                    self.open_widget_rail(index,kind)?;
+                if let Some(&kind) = prismglass_widgets::WidgetKind::ALL.get(kind) {
+                    if let Some(index) = self.at(center) {
+                        self.open_widget_rail(index, kind)?;
+                    } else if kind == prismglass_widgets::WidgetKind::Calendar {
+                        self.show_calendar_card()?;
+                    }
                 }
                 Ok(())
             }

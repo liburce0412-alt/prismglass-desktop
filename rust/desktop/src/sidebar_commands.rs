@@ -208,6 +208,7 @@ impl Host<'_> {
             }
             if line.starts_with("error:") {
                 eprintln!("Sidebar · {line} · using native controls");
+                rail.calendar_unavailable();
                 rail.web_root = None;
                 rail.page_height = None;
                 // Close the browser controller before dropping the owned popup.

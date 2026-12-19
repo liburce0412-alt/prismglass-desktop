@@ -158,8 +158,15 @@ const LEFT: &[Item] = &[
             ("网络设置", 501),
         ],
     },
+    // Programmatic destination only; never added to LEFT_IDS or a visible slot.
+    Item {
+        title: "日历",
+        icon: '\u{e787}',
+        links: &[],
+    },
 ];
 const BATTERY: usize = 8;
+const CALENDAR: usize = 9;
 const RIGHT: &[Item] = &[
     Item {
         title: "Codex 周额度",
@@ -410,6 +417,7 @@ pub(super) struct Rail {
     velocity: f64,
     target: bool,
     from_widget: bool,
+    calendar_fallback: bool,
     pub(super) visible: bool,
     pub(super) dirty: bool,
     last_frame: Instant,
@@ -519,6 +527,7 @@ impl Rail {
             velocity: 0.,
             target: false,
             from_widget: false,
+            calendar_fallback: false,
             visible: false,
             dirty: true,
             last_frame: now,
@@ -663,7 +672,7 @@ impl Rail {
         self.pressed = None;
         self.entered = None;
         self.hovered_link = None;
-        if self.selected.is_some_and(|id| !cards.contains(&id)) {
+        if self.selected.is_some_and(|id| !cards.contains(&id) && (self.right || id != CALENDAR)) {
             self.close();
             self.selected = None;
             self.opened = 0.;
@@ -712,7 +721,7 @@ impl Rail {
         let h = (height * self.scale).min(bottom - self.anchor.top);
         let y = if self.right {
             self.anchor.top
-        } else if matches!(i, 0 | BATTERY) {
+        } else if matches!(i, 0 | BATTERY | CALENDAR) {
             self.anchor.top + 4. * self.scale
         } else {
             let nominal = match i {
@@ -833,6 +842,20 @@ impl Rail {
         }
         None
     }
+    fn calendar_selected(&self) -> bool {
+        !self.right && self.selected == Some(CALENDAR) && self.target
+    }
+
+    fn calendar_unavailable(&mut self) {
+        if self.calendar_selected() {
+            self.close();
+            self.selected = None;
+            self.opened = 0.;
+            self.velocity = 0.;
+            self.calendar_fallback = true;
+        }
+    }
+
     fn close(&mut self) {
         self.forms.end_input();
         self.from_widget = false;
@@ -916,6 +939,7 @@ impl Rail {
             self.covered = None;
         }
         let hide = auto
+            && !self.calendar_selected()
             && !self.placement.dragging()
             && covered
             && now.duration_since(*self.covered.get_or_insert(now)) >= Duration::from_millis(350)
@@ -1611,6 +1635,10 @@ impl Rail {
 }
 
 impl Screen {
+    pub(super) fn take_calendar_fallback(&mut self) -> bool {
+        std::mem::take(&mut self.rails[0].calendar_fallback)
+    }
+
     pub(super) fn side_frame(
         &mut self,
         gfx: &Graphics,
@@ -1632,6 +1660,9 @@ impl Screen {
                 .as_ref()
                 .is_some_and(|w| w.ready && w.temperature.is_some());
             r.update_order(&data.cards.sides[i]);
+            if r.calendar_selected() && (!states[i] || r.cards.is_empty() || r.web_root.is_none()) {
+                r.calendar_unavailable();
+            }
             r.position(work, &self.settings, self.dock.bounds, stage)?;
             anim |= r.step(
                 (states[i] && !r.cards.is_empty()) || r.from_widget,
@@ -1681,6 +1712,35 @@ impl Screen {
 }
 
 impl Host<'_> {
+    pub(super) fn show_calendar_card(&mut self) -> Result<()> {
+        self.tools.show_widget(
+            self.owner.0, &self.data_root, self.theme, self.reduced,
+            prismglass_widgets::WidgetKind::Calendar,
+        )
+    }
+
+    pub(super) fn open_calendar(&mut self, index: usize) -> Result<()> {
+        let Some(screen) = self.screens.get_mut(index) else { return self.show_calendar_card() };
+        let rail = &mut screen.rails[0];
+        if !self.appearance.sides(&screen.display.id)[0]
+            || self.side_data.cards.sides[0].is_empty() || rail.web_root.is_none()
+        {
+            return self.show_calendar_card();
+        }
+        if !rail.calendar_selected() {
+            rail.page_height = None;
+            rail.both = false;
+            rail.selected = Some(CALENDAR);
+        }
+        let now = Instant::now();
+        rail.pinned = true;
+        rail.target = true;
+        rail.last_over = now;
+        rail.until = Some(now + Duration::from_millis(1800));
+        rail.dirty = true;
+        self.timer.schedule(self.owner.0, INPUT_WAKE_MS)
+    }
+
     pub(super) fn open_widget_rail(
         &mut self,
         index: usize,
@@ -1688,6 +1748,7 @@ impl Host<'_> {
     ) -> Result<()> {
         use prismglass_widgets::WidgetKind::*;
         let card = match kind {
+            Calendar => return self.open_calendar(index),
             Weather => 1,
             Music => 2,
             Focus => 3,
