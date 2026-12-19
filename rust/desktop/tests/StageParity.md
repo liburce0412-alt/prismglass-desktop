@@ -16,3 +16,5 @@
 - 原版：`pwsh -NoProfile -File rust/desktop/tests/TestStageSplitReference.ps1`。从固定提交 `a299711` 提取并执行真实 `Split` 方法，比较两窗组和三窗组；非活动组、不接入系统窗口。仅证明原版如何设置后续布局，不是原版窗口截图或物理操作。
 - 候选共享逻辑：`cargo test --locked -p prismglass-desktop --bin prismglass-desktop -- stage_policy::tests`。六组输入覆盖选中重复、留下一个、留下多个、全部拆出、无关单窗以及该单窗已要求使用独立布局；旧分支“仅删除成员”的对照在第一组就失败。
 - 候选 Windows：`cargo test --locked -p prismglass-desktop --bin prismglass-desktop -- stage::singleton_tests::split_plans_original_bounds_for_both_windows_and_prunes_closed_groups --exact`。在非输入桌面创建三个自有 HWND，记录独立几何，手工布置其中两个模拟既有平铺，验证真实拆组和切换所用布局函数为两边分别给出各自独立几何，不移动无关窗口。关闭两侧后刷新组、激活剩余单窗、关闭并重新登记。未启动恢复进程、抓屏、枚举应用、发送全局输入或注册 DWM 缩略图。原生运行结果以对应提交的 Windows 检查为准；动画、焦点、跨屏和真实窗口视觉仍待实机。
+
+独立尺寸只用于拆组后的首次成功布置。原版在首次布局时清除恢复标志，切出时读取当前窗口位置；实测固定原版的 `PrepareLayout` 与切出读取片段，可在「记住尺寸」模式下复现先还原、手工移动/缩放后再选中时保留新位置。旧 Rust 的标志不会清除，反复重用拆组前的旧矩形。候选只在成功提交本组位置的切换结束后清除标志（不提前消费被中断或仅保留原状的布局）。共享状态负对照验证旧矩形与新矩形不相同；同一个 Windows 三窗口用例还检查实际自有 HWND 改变尺寸位置后的下一次布局计划。它不模拟系统输入，不验证退出时的跨进程恢复或实机拖动。
