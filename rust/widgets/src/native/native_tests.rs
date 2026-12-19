@@ -2020,16 +2020,32 @@ fn all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads() {
         state.save().unwrap();
     }
     assert_eq!(Kind::ALL.len(), 24);
+    let disk = |kind: Kind, phase: &str| {
+        let bytes = fs::read(root.join("widgets.json"))
+            .unwrap_or_else(|error| panic!("{kind:?} · {phase}: read committed config: {error}"));
+        let snapshot: crate::model::Data = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|error| panic!("{kind:?} · {phase}: invalid committed config: {error}"));
+        snapshot.layouts.get(&kind).copied()
+            .unwrap_or_else(|| panic!("{kind:?} · {phase}: config has no entry"))
+    };
     let wait = |host: &WidgetHandle, kind: Kind, show: bool, phase: &str| {
+        // Read the file after the actor acknowledges the production command
+        // or restart. Don't overlap atomic replacement every 15 ms.
+        let layout = disk(kind, phase);
+        assert_eq!(layout.visible, show, "{kind:?} · {phase}: committed config visibility, layout={layout:?}");
         let deadline = Instant::now() + Duration::from_secs(8);
-        loop {
-            let stored = saved(root).and_then(|data| data.layouts.get(&kind).copied());
-            if stored.is_some_and(|layout| layout.visible == show) && visibility(host, kind) == show {
-                break;
-            }
-            assert!(Instant::now() < deadline, "{kind:?} · {phase}: expected HWND and config visible={show}");
+        while visibility(host, kind) != show {
+            assert!(Instant::now() < deadline,
+                "{kind:?} · {phase}: HWND visible={} expected={show}; disk visible={}; last HWND/paint count={:?}; manager alive={}",
+                visibility(host, kind), layout.visible, frame(host, kind),
+                host.bus.window.load(Ordering::Acquire) != 0);
             thread::sleep(Duration::from_millis(15));
         }
+    };
+    let command = |host: &WidgetHandle, kind: Kind, show: bool, phase: &str| {
+        host.confirm(|reply| Command::Lifecycle(show, kind, reply))
+            .unwrap_or_else(|e| panic!("{kind:?} · {phase}: native command failed: {e} ({:?})", e.raw_os_error()));
+        wait(host, kind, show, phase);
     };
     let bounds = |host: &WidgetHandle, kind| {
         let (hwnd, frames) = frame(host, kind).unwrap();
@@ -2051,20 +2067,16 @@ fn all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads() {
     let handle = start(options).unwrap();
     let mut layout = std::collections::BTreeMap::new();
     for (i, kind) in Kind::ALL.into_iter().enumerate() {
-        handle.show_widget(kind).unwrap();
-        wait(&handle, kind, true, "initial show");
+        command(&handle, kind, true, "initial show");
         let (window, rect) = bounds(&handle, kind);
         let mut initial = saved(root).unwrap().layouts[&kind];
-        handle.toggle(kind).unwrap();
-        wait(&handle, kind, false, "hide");
+        command(&handle, kind, false, "hide");
         assert_eq!(frame(&handle, kind).unwrap().0, window, "{kind:?} destroyed instead of hiding");
-        handle.show_widget(kind).unwrap();
-        wait(&handle, kind, true, "show again");
+        command(&handle, kind, true, "show again");
         assert_eq!(bounds(&handle, kind), (window, rect));
         // Keep half visible for the first restart, half for the second.
         if i % 2 == 1 {
-            handle.toggle(kind).unwrap();
-            wait(&handle, kind, false, "save hidden for restart");
+            command(&handle, kind, false, "save hidden for restart");
             initial.visible = false;
         }
         layout.insert(kind, initial);
