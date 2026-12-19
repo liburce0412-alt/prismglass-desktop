@@ -463,6 +463,26 @@ pub struct DesktopFrame {
 }
 
 impl DesktopFrame {
+    /// A single inert action in the verifier's own HWND, not a persisted pin.
+    /// Normal previews and the normal Dock continue to keep Replay in the menu.
+    pub(crate) fn owned_replay_fixture(width: u32, height: u32, dpi: u32, clock: String) -> Self {
+        Self {
+            clock,
+            dock_enabled: true,
+            layout: crate::preview_verification::layout(width, height, dpi),
+            slots: Vec::new(),
+            order: vec![Action::Replay],
+            shortcuts: Vec::new(),
+            selection: None,
+            apps: Rc::default(),
+            recycle_full: false,
+            foreground: HWND::default(),
+            owners: Vec::new(),
+            overflow: Vec::new(),
+            pins: 1,
+        }.positioned(None, 0., None)
+    }
+
     pub fn new(
         width: u32,
         height: u32,

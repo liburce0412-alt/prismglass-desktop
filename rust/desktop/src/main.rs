@@ -79,6 +79,8 @@ mod stage;
 mod stage_policy;
 #[cfg(windows)]
 mod stage_preview;
+#[cfg(any(windows, test))]
+mod preview_verification;
 #[cfg(windows)]
 mod stage_ui;
 #[cfg(windows)]
@@ -204,6 +206,9 @@ fn launch() -> Result<()> {
     }
     if verify || verify_host != host::Verification::None {
         cli_console();
+    }
+    if verify && (!fixture_wallpaper || data_root.is_none()) {
+        return Err("preview-verify phase=setup code=missing-isolated-fixture".into());
     }
     if verify_host != host::Verification::None && (preview || data_root.is_none()) {
         return Err("Host verification requires an explicit isolated data directory".into());
