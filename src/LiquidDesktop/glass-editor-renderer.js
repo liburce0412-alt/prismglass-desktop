@@ -304,7 +304,7 @@ void main(){
       previous = 0; wake(); return this.state();
     };
     this.refresh = () => { dirtyLayout = true; wake(); };
-    this.state = () => ({ ready: stats.ready, options: Object.assign({}, options), regions: regions.length, wallpaperLoaded: !!image, wallpaperUrl: wallpaperUrl, reducedMotion: reduced.matches, errors: stats.errors.slice() });
+    this.state = () => ({ ready: stats.ready, framePending: !!request, options: Object.assign({}, options), regions: regions.length, wallpaperLoaded: !!image, wallpaperUrl: wallpaperUrl, reducedMotion: reduced.matches, errors: stats.errors.slice() });
     this.destroy = () => { stopped = true; wallpaperRequest++; cancelAnimationFrame(request); disposeListeners.forEach(dispose => dispose()); resize.disconnect(); changes.disconnect(); if (!lost) { gl.deleteTexture(texture); gl.deleteBuffer(buffer); gl.deleteProgram(program); } stats.ready = false; };
   }
   window.GlassLab = {
