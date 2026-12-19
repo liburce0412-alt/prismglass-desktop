@@ -114,6 +114,52 @@ pub struct Reading {
     pub cache_error: Option<String>,
 }
 
+impl Reading {
+    pub fn status_label(&self) -> &'static str {
+        match self.state {
+            State::Fresh => "刚更新",
+            State::Aged => "刚取回的较早样本",
+            State::Cached => "来自本机缓存",
+            State::Expired => "缓存已过期",
+            State::Unavailable => "暂无天气数据",
+        }
+    }
+
+    /// Projection used by the Windows sidebar and its solar scene. Do not use
+    /// cache/fetch time in place of the provider's actual observation or slot.
+    pub fn sidebar_payload(&self, place: &Place) -> serde_json::Value {
+        let sample = self.forecast.as_ref();
+        let code = sample.and_then(|s| {
+            s.code.or(match s.icon {
+                Icon::Clear => Some(0),
+                Icon::PartlyCloudy => Some(1),
+                Icon::Cloudy => Some(2),
+                Icon::Overcast => Some(3),
+                Icon::Fog => Some(45),
+                Icon::Rain => Some(61),
+                Icon::Snow => Some(71),
+                Icon::Showers => Some(80),
+                Icon::Thunderstorm => Some(95),
+                Icon::Unknown => None,
+            })
+        });
+        serde_json::json!({
+            "ready": self.ready, "stale": self.stale, "expired": self.state == State::Expired,
+            "location": place.name(),
+            "temp":sample.map(|s| s.temp), "high":sample.and_then(|s| s.high),
+            "low":sample.and_then(|s| s.low), "feelsLike":sample.and_then(|s| s.feels_like),
+            "code":code, "isDay":sample.and_then(|s| s.is_day),
+            "condition":sample.and_then(|s| s.condition_text.as_deref()),
+            "source":sample.map(Forecast::source_label), "kind":sample.map(|s| s.kind),
+            "updatedAt":sample.map(|s| s.updated_at), "validUntil":sample.and_then(|s| s.valid_until),
+            "utcOffsetSeconds":sample.map(|s| s.utc_offset_seconds),
+            "sunrise":sample.and_then(|s| s.sunrise.as_deref()),
+            "sunset":sample.and_then(|s| s.sunset.as_deref()),
+            "reason":if self.ready { "" } else { self.status_label() },
+        })
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attempt {
