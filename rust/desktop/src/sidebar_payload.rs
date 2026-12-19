@@ -86,7 +86,7 @@ impl Values {
             .unwrap_or_default();
         let local = json!({"type":"local-state","state":{
             "tasks":tasks.iter().enumerate().map(|(index,(t,done))|json!({"id":index.to_string(),"text":t,"done":done})).collect::<Vec<_>>(),
-            "links":links.iter().enumerate().map(|(index,(name,url))|json!({"id":index.to_string(),"name":name,"url":url})).collect::<Vec<_>>(),
+            "linkEdit":true,"links":links.iter().enumerate().map(|(index,(name,url))|json!({"id":index.to_string(),"name":name,"url":url})).collect::<Vec<_>>(),
             "removedLink":removed.map(|(name,url)|json!({"name":name,"url":url})),
             "countdownTitle":title,"countdownDate":date,
             "hiddenCards":config.get("hiddenCards").cloned().unwrap_or(json!([])),

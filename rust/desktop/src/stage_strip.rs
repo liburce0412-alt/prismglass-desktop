@@ -74,36 +74,10 @@ impl Strip {
     }
 }
 
-fn available(area: RECT, panel: RECT) -> RECT {
-    let left = (panel.left - 12).clamp(area.left, area.right);
-    let right = (panel.right + 12).clamp(area.left, area.right);
-    let top = (panel.top - 12).clamp(area.top, area.bottom);
-    let bottom = (panel.bottom + 12).clamp(area.top, area.bottom);
-    if left >= right || top >= bottom {
-        return area;
-    }
-    [
-        RECT {
-            right: left,
-            ..area
-        },
-        RECT {
-            left: right,
-            ..area
-        },
-        RECT {
-            bottom: top,
-            ..area
-        },
-        RECT {
-            top: bottom,
-            ..area
-        },
-    ]
-    .into_iter()
-    .rev()
-    .max_by_key(|r| i64::from(r.right - r.left) * i64::from(r.bottom - r.top))
-    .unwrap_or(area)
+fn available(area: RECT, panel: Option<RECT>) -> RECT {
+    let as_array = |v: RECT| [v.left, v.top, v.right, v.bottom];
+    let [left, top, right, bottom] = crate::stage_area::available(as_array(area), panel.map(as_array));
+    RECT { left, top, right, bottom }
 }
 
 fn cursor() -> Result<POINT> {
@@ -120,7 +94,9 @@ impl View {
             return Ok(());
         };
         let resized = strip.place(hwnd, self.work, self.scale, self.group_ids.len())?;
-        self.area = available(self.work, strip.rect);
+        // Restore the whole work area when the strip has no groups and is hidden.
+        let visible = unsafe { IsWindowVisible(hwnd).as_bool() };
+        self.area = available(self.work, visible.then_some(strip.rect));
         if resized && !self.group_ids.is_empty() {
             let mut client = RECT::default();
             unsafe {
@@ -498,7 +474,7 @@ mod tests {
             bottom: 560,
         };
         assert_eq!(
-            available(work, strip),
+            available(work, Some(strip)),
             RECT {
                 left: -1658,
                 ..work
@@ -510,7 +486,7 @@ mod tests {
             ..strip
         };
         assert_eq!(
-            available(work, other_side),
+            available(work, Some(other_side)),
             RECT {
                 right: -264,
                 ..work

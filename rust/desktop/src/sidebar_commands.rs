@@ -121,6 +121,22 @@ fn widget_action(state: &payload::Values, action: &str, data: &Value) -> Result<
             title: text.into(),
             url: data["url"].as_str().ok_or("缺少网址")?.into(),
         },
+        "link-edit" => {
+            let i = index()?;
+            let previous_title = data["previousName"].as_str().ok_or("缺少原名称")?;
+            let previous_url = data["previousUrl"].as_str().ok_or("缺少原网址")?;
+            let (current_title, current_url) = state.links.get(i).ok_or("收藏链接已更新，当前草稿已保留")?;
+            if previous_title != current_title || previous_url != current_url {
+                return Err("收藏链接已更新，当前草稿已保留".into());
+            }
+            SidebarAction::EditLink {
+                index: i,
+                previous_title: previous_title.into(),
+                previous_url: previous_url.into(),
+                title: data["title"].as_str().ok_or("缺少新名称")?.into(),
+                url: data["url"].as_str().ok_or("缺少新网址")?.into(),
+            }
+        }
         "link-open" | "link-remove" => {
             let i = index()?;
             let (title, url) = state.links.get(i).ok_or("收藏已更新")?.clone();
@@ -275,7 +291,13 @@ impl Host<'_> {
             };
             if let Err(error) = outcome {
                 let kind = if side == 1 { "error" } else { "action-error" };
-                let _=view.send(json!({"type":kind,"action":line.strip_prefix("action:").unwrap_or(""),"message":error.to_string()}));
+                let action = if side == 1 {
+                    serde_json::from_str::<Value>(&line).ok()
+                        .and_then(|value| value["action"].as_str().map(str::to_owned)).unwrap_or_default()
+                } else {
+                    line.strip_prefix("action:").unwrap_or("").into()
+                };
+                let _ = view.send(json!({"type":kind,"action":action,"message":error.to_string()}));
             }
         }
         Ok(())
@@ -304,7 +326,7 @@ impl Host<'_> {
             }
             "quota-refresh" => return self.command(index, 514),
             "note-save" | "task-add" | "task-toggle" | "countdown-save" | "link-add"
-            | "link-open" | "link-remove" | "link-restore" => {
+            | "link-edit" | "link-open" | "link-remove" | "link-restore" => {
                 let operation = widget_action(&page.values, action, msg)?;
                 self.tools
                     .widgets_handle(self.owner.0, &self.data_root)?
@@ -319,7 +341,7 @@ impl Host<'_> {
                     "countdown-save" => "countdown",
                     _ => "links",
                 };
-                page.view.send(json!({"type":"saved","scope":scope,"text":if action=="note-save"{value}else{""},"message":"已保存"}))?;
+                page.view.send(json!({"type":"saved","scope":scope,"action":action,"text":if action=="note-save"{value}else{""},"message":"已保存"}))?;
                 self.side_data.personal_due = None;
                 self.side_data
                     .poll_personal(&self.data_root, Instant::now());
@@ -456,6 +478,22 @@ impl Host<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bookmark_edit_checks_the_rendered_identity_before_creating_a_native_action() {
+        let mut state = payload::Values::default();
+        state.links = vec![("同名".into(), "https://example.invalid/new".into())];
+        let mut message = json!({"value":"0","previousName":"同名","previousUrl":"https://example.invalid/old",
+            "title":"已编辑","url":"https://example.invalid/edited"});
+        assert!(widget_action(&state, "link-edit", &message).is_err());
+        message["previousUrl"] = "https://example.invalid/new".into();
+        assert!(matches!(
+            widget_action(&state, "link-edit", &message).unwrap(),
+            SidebarAction::EditLink { index: 0, previous_title, previous_url, title, url }
+                if previous_title == "同名" && previous_url == "https://example.invalid/new"
+                    && title == "已编辑" && url == "https://example.invalid/edited"
+        ));
+    }
+
     #[test]
     fn shelf_switches_validate_the_name_and_leave_one_entry_reachable() {
         let mut data = json!({"opaque":{"keep":true}});

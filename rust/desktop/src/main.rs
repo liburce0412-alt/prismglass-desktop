@@ -33,8 +33,10 @@ mod display_settings;
 mod dock_settings_ui;
 #[cfg(windows)]
 mod dock_preview;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod frame_pacing;
+#[cfg(any(windows, test))]
+mod stage_area;
 #[cfg(windows)]
 mod graphics;
 #[cfg(windows)]

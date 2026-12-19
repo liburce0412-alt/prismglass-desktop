@@ -207,7 +207,8 @@ impl OpticalMaterial {
                 }
             }
         }
-        let legacy = index == 8 && values == STYLES[index];
+        let pearl = custom.is_some_and(|(row, _)| row["model"] == "serpantinum");
+        let legacy = index == 8 && values == STYLES[index] && !pearl;
         if values[5][3] > values[6][0] {
             (values[5][3], values[6][0]) = (values[6][0], values[5][3]);
         }
@@ -215,7 +216,7 @@ impl OpticalMaterial {
         // A saved Serpantinum model replaces the base shader, rather than
         // adding a second model. In particular J contributes its numerical
         // defaults but must not select the Glasswork refraction/blur branches.
-        if custom.is_some_and(|(row, _)| row["model"] == "serpantinum") {
+        if pearl {
             values[6][1] = 0.;
             values[6][3] = 1.;
         }
