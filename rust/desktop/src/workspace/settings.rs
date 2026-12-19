@@ -1,14 +1,14 @@
 use super::*;
 use crate::{
     appearance::Appearance,
-    desktop::{DockSettings, choose_file},
+    desktop::DockSettings,
     host::DockSave,
     monitor_preferences::{self, Choices},
     settings_file::FileEdit,
     weather,
 };
 use prismglass_weather::{Place, WeatherClient};
-use prismglass_widgets::{WidgetKind, WidgetSettings, widget_settings};
+use prismglass_widgets::{PhotoChange, PhotoResult, WidgetKind, WidgetSettings, choose_widget_photos, widget_settings};
 use std::{fs, sync::mpsc, thread};
 
 fn monitor_name(index: usize, screen: &Screen) -> String {
@@ -144,7 +144,7 @@ impl Workspace {
             }
             Err(error) => data["photoError"] = json!(error.to_string()),
         }
-        data["photoBusy"] = json!(false);
+        data["photoBusy"] = json!(self.photo_change.is_some());
         let changed = self.settings_revision.record(data);
         if force || changed {
             let mut snapshot = self.settings_revision.published().clone();
@@ -413,37 +413,75 @@ impl Workspace {
     }
 
     pub(super) fn photos(&mut self, host: &mut Host<'_>, index: usize, msg: &Value) -> Result<()> {
-        let current = widget_settings(&host.data_root.join("widgets"))?;
-        let slot = if msg["command"] == "add" {
-            WidgetKind::PHOTOS
-                .into_iter()
-                .find(|kind| !current.photos.iter().any(|(k, _)| k == kind))
-                .ok_or("照片已满")?
-        } else {
-            let kind: WidgetKind = serde_json::from_value(msg["id"].clone())?;
-            if !current.photos.iter().any(|(k, _)| *k == kind) {
-                return Err("照片已移除".into());
-            }
-            kind
-        };
-        let widgets = host.tools.widgets_handle(host.owner.0, &host.data_root)?;
-        match msg["command"].as_str() {
-            Some("add" | "replace") => {
-                if let Some(path) = choose_file(
-                    self.browser.hwnd,
-                    w!("图片\0*.png;*.jpg;*.jpeg;*.bmp;*.webp\0"),
-                    w!("选择照片"),
-                )? {
-                    widgets.import_photo(slot, path)?;
-                    if msg["command"] == "add" {
-                        widgets.show_widget(slot)?;
-                    }
-                }
-            }
-            Some("remove") => widgets.remove_photo(slot)?,
-            _ => return Err("照片操作不可用".into()),
+        if self.photo_change.is_some() {
+            return Ok(());
         }
-        self.snapshot(host, index, true)
+        let begin = (|| -> Result<Option<(mpsc::Receiver<PhotoResult>, &'static str)>> {
+            let current = widget_settings(&host.data_root.join("widgets"))?;
+            let existing = || -> Result<WidgetKind> {
+                let kind: WidgetKind = serde_json::from_value(msg["id"].clone())?;
+                if !current.photos.iter().any(|(slot, _)| *slot == kind) {
+                    return Err("照片已移除".into());
+                }
+                Ok(kind)
+            };
+            let (change, success) = match msg["command"].as_str() {
+                Some("add") => {
+                    let available = WidgetKind::PHOTOS.len() - current.photos.len();
+                    if available == 0 {
+                        return Err("最多可添加 6 张独立照片，请先移除一张。".into());
+                    }
+                    let paths = choose_widget_photos(self.browser.hwnd, true)?;
+                    if paths.is_empty() {
+                        return Ok(None);
+                    }
+                    if paths.len() > available {
+                        return Err(format!("还可添加 {available} 张照片，请减少选择数量。未添加任何照片。").into());
+                    }
+                    (PhotoChange::Add(paths), "照片已添加，可在桌面分别拖动摆放")
+                }
+                Some("replace") => {
+                    let kind = existing()?;
+                    let Some(path) = choose_widget_photos(self.browser.hwnd, false)?.into_iter().next() else {
+                        return Ok(None);
+                    };
+                    (PhotoChange::Replace(kind, path), "照片已更换")
+                }
+                Some("remove") => (PhotoChange::Remove(existing()?), "照片卡已移除，原图未改动"),
+                _ => return Err("照片操作不可用".into()),
+            };
+            let widgets = host.tools.widgets_handle(host.owner.0, &host.data_root)?;
+            Ok(Some((widgets.change_photos(change)?, success)))
+        })();
+        // On cancel or a synchronous validation error, publish busy=false
+        // so the WebView clears its pending local command.
+        let error = match begin {
+            Ok(pending) => {
+                self.photo_change = pending;
+                None
+            }
+            Err(error) => Some(error),
+        };
+        self.snapshot(host, index, true)?;
+        error.map_or(Ok(()), Err)
+    }
+
+    pub(super) fn poll_photos(&mut self, host: &Host<'_>, index: usize) -> Result<()> {
+        let Some((pending, message)) = &self.photo_change else {
+            return Ok(());
+        };
+        let photo = match pending.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return Ok(()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("照片操作未确认，请刷新照片列表核对")),
+        };
+        let success = *message;
+        self.photo_change = None;
+        self.snapshot(host, index, true)?;
+        self.browser.send(match photo {
+            Ok(warning) => json!({"type":"saved","scope":"photos","message":warning.as_deref().unwrap_or(success)}),
+            Err(e) => json!({"type":"error","scope":"photos","message":e.to_string()}),
+        })
     }
 
     pub(super) fn publish_weather(&self, host: &Host<'_>) -> Result<()> {

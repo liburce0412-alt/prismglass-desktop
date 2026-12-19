@@ -46,6 +46,7 @@ pub(super) struct Workspace {
     live: live::Backdrop,
     updated: Instant,
     settings_revision: crate::settings_revision::Revision,
+    photo_change: Option<(std::sync::mpsc::Receiver<prismglass_widgets::PhotoResult>, &'static str)>,
     catalog: catalog::Catalog,
     weather: settings::Search,
     recognition: system::Recognition,
@@ -158,6 +159,7 @@ impl Workspace {
             live: Default::default(),
             updated: Instant::now(),
             settings_revision: crate::settings_revision::Revision::default(),
+            photo_change: None,
             catalog: catalog::Catalog::new(&host.data_root)?,
             weather: Default::default(),
             recognition: Default::default(),
@@ -405,6 +407,7 @@ impl Workspace {
                         let scope = match action {
                             "apps" => "apps",
                             "settings" => "settings",
+                            "photos" => "photos",
                             _ => "desktop",
                         };
                         self.browser.send(
@@ -440,6 +443,7 @@ impl Workspace {
                 return self.close();
             }
         }
+        self.poll_photos(host, index)?;
         self.catalog.poll(&self.browser)?;
         self.weather.poll(&self.browser)?;
         self.recognition.poll(&self.browser)?;
