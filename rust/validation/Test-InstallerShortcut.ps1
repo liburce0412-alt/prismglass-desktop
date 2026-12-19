@@ -2,9 +2,7 @@
 $ErrorActionPreference = 'Stop'
 if (-not ('PrismGlass.Validation.InstallerShortcut' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'InstallerShortcut.cs') }
 $dir = [IO.Directory]::CreateTempSubdirectory('prismglass-shortcut-')
-$shell = $null
 try {
-    $shell = New-Object -ComObject WScript.Shell
     $target = Join-Path $dir.FullName '独立 launcher.exe'
     $other = Join-Path $dir.FullName 'other launcher.exe'
     [IO.File]::WriteAllText($target, 'invalid executable; read only')
@@ -13,9 +11,7 @@ try {
     function Fixture([string]$path, [string]$arguments) {
         $script:index += 1
         $link = Join-Path $dir.FullName "入口 $script:index.lnk"
-        $shortcut = $shell.CreateShortcut($link)
-        try { $shortcut.TargetPath = $path; $shortcut.Arguments = $arguments; $shortcut.Save() }
-        finally { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) }
+        [PrismGlass.Validation.InstallerShortcut]::WriteSyntheticLink($dir.FullName, $link, $path, $arguments)
         return $link
     }
     function Reject([string]$link) {
@@ -31,9 +27,14 @@ try {
     $null = [PrismGlass.Validation.InstallerShortcut]::VerifiedTarget($good, $same)
     Reject (Fixture $other '')
     Reject (Fixture $target '--unexpected')
-    Reject (Fixture (Join-Path $dir.FullName 'missing.exe') '')
+    # Persist a valid Unicode link first, then remove only our disposable
+    # non-executable file to exercise the reader's genuine broken-target path.
+    $gone = Join-Path $dir.FullName 'later missing.exe'
+    [IO.File]::WriteAllText($gone, 'temporary fixture, never executable')
+    $broken = Fixture $gone ''
+    [IO.File]::Delete($gone)
+    Reject $broken
     Write-Output 'Unicode .lnk: correct and alternate same target accepted; other, extra arguments, absent target rejected'
 } finally {
-    if ($shell) { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
     $dir.Delete($true)
 }

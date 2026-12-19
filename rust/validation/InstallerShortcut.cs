@@ -23,6 +23,16 @@ namespace PrismGlass.Validation {
             void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder directory, int capacity);
             void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
             void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int capacity);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+            void GetHotkey(out short value);
+            void SetHotkey(short value);
+            void GetShowCmd(out int value);
+            void SetShowCmd(int value);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder value, int capacity, out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string value, int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string value, uint reserved);
+            void Resolve(IntPtr owner, uint flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
         }
         [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
         private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint capacity, uint flags);
@@ -45,6 +55,29 @@ namespace PrismGlass.Validation {
             if (value == null) return "<null>";
             return value.Substring(0, Math.Min(384, value.Length)).Replace("\r", " ").Replace("\n", " ");
         }
+        // Test fixtures only: 2.0.1's tests/TestAppLibrary.cs uses these Unicode
+        // COM calls because WScript's ANSI shortcut writer fails on English Windows.
+        // Never use this method to create or modify the installed Start Menu entry.
+        public static void WriteSyntheticLink(string rootPath, string linkPath, string targetPath, string args) {
+            var root = new DirectoryInfo(rootPath);
+            var link = new FileInfo(linkPath);
+            var target = new FileInfo(targetPath);
+            if (root.Parent == null || !String.Equals(root.Parent.FullName.TrimEnd(Path.DirectorySeparatorChar),
+                    Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase) ||
+                !root.Name.StartsWith("prismglass-shortcut-", StringComparison.Ordinal) ||
+                !String.Equals(root.FullName, link.DirectoryName, StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(root.FullName, target.DirectoryName, StringComparison.OrdinalIgnoreCase) ||
+                !String.Equals(link.Extension, ".lnk", StringComparison.OrdinalIgnoreCase) ||
+                link.Exists || !target.Exists) throw new IOException("Fresh fixture files inside this temporary directory are required");
+            object shell = new ShellLink();
+            try {
+                var writer = (IShellLinkW)shell;
+                writer.SetPath(target.FullName);
+                writer.SetArguments(args);
+                ((IPersistFile)shell).Save(link.FullName, true);
+            } finally { Marshal.FinalReleaseComObject(shell); }
+        }
+
         public static string VerifiedTarget(string shortcutPath, string expectedPath) {
             var linkFile = new FileInfo(shortcutPath);
             if (!linkFile.Exists || !String.Equals(linkFile.Extension, ".lnk", StringComparison.OrdinalIgnoreCase))
