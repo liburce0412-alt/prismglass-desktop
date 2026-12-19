@@ -57,6 +57,18 @@ window.PrismShell = (()=>{
     lamps.className='window-lights';
     lamps.setAttribute('role','group');
     lamps.setAttribute('aria-label','窗口控制');
+    // Chromium dispatches click even when the pointer leaves the button
+    // during a press and re-enters before release. Match native Frame::track:
+    // leaving once, losing capture or deactivation cancels the entire press.
+    let press=null;
+    function cancelPress(){
+      if(!press)return;
+      const {button,id}=press;
+      press=null;
+      button.classList.remove('held');
+      if(button.hasPointerCapture(id))button.releasePointerCapture(id);
+    }
+    window.addEventListener('blur',cancelPress);
     for(const [command,label,icon] of [
       ['close','关闭','<path d="M4.8 4.8l6.4 6.4m0-6.4l-6.4 6.4"/>'],
       ['minimize','最小化','<path d="M4 8h8"/>'],
@@ -67,12 +79,33 @@ window.PrismShell = (()=>{
       lamp.dataset.window=command;
       lamp.setAttribute('aria-label',label);
       lamp.innerHTML='<svg aria-hidden="true" viewBox="0 0 16 16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" fill="none">'+icon+'</svg>';
-      lamp.addEventListener('click',()=>{
+      const activate=()=>{
         if(command==='close'){
           PrismWorkspace.sendPatch();
           window.chrome.webview.postMessage('{"action":"close"}');
         }else post(command);
+      };
+      const inside=e=>lamp.contains(document.elementFromPoint(e.clientX,e.clientY));
+      const owns=e=>press?.button===lamp&&press.id===e.pointerId;
+      lamp.addEventListener('pointerdown',e=>{
+        if(!e.isPrimary||e.button!==0)return;
+        cancelPress();
+        lamp.setPointerCapture(e.pointerId);
+        press={button:lamp,id:e.pointerId};
+        lamp.classList.add('held');
       });
+      lamp.addEventListener('pointermove',e=>{if(owns(e)&&!inside(e))cancelPress();});
+      lamp.addEventListener('pointerup',e=>{
+        if(!owns(e))return;
+        const fire=e.button===0&&lamp.hasPointerCapture(e.pointerId)&&inside(e);
+        cancelPress();
+        if(fire)activate();
+      });
+      for(const event of ['pointercancel','lostpointercapture']){
+        lamp.addEventListener(event,e=>{if(owns(e))cancelPress();});
+      }
+      // Keyboard and accessibility activation have no pointer sequence.
+      lamp.addEventListener('click',e=>{if(e.detail===0)activate();});
       lamps.append(lamp);
     }
     header.prepend(lamps);
@@ -136,7 +169,11 @@ window.PrismShell = (()=>{
       body.append(handle);
     }
     window.chrome.webview.addEventListener('message',({data})=>{
-      if(data.type==='active')body.classList.toggle('inactive',!data.active);
+      if(data.type==='active'){
+        body.classList.toggle('inactive',!data.active);
+        if(!data.active)cancelPress();
+      }
+      if(data.type==='visibility'&&!data.visible)cancelPress();
       if(data.type==='widgets'&&data.lyrics&&body.dataset.section==='lyrics')queueMicrotask(()=>fillRanges(document));
       if(data.type==='layout'){
         body.classList.toggle('maximized',!!data.maximized);
@@ -149,6 +186,7 @@ window.PrismShell = (()=>{
     window.addEventListener('prism-settings-applied',e=>{
       const settings=e.detail;
       body.dataset.theme=settings.theme;
+      if(body.classList.contains('lights-right')!==(settings.trafficLights==='right'))cancelPress();
       body.classList.toggle('lights-right',settings.trafficLights==='right');
       body.classList.toggle('large-type',settings.textScale>=120);
       body.classList.toggle('manual-pause',!!settings.manualPaused);

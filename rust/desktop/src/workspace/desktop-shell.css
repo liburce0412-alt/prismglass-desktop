@@ -103,9 +103,9 @@ body:not([data-page=settings]) #section-history{display:none}
 .window-lights button::before,.window-lights svg{position:absolute;width:14px;height:14px;border-radius:50%;pointer-events:none}
 .window-lights button::before{
   content:"";background:linear-gradient(var(--light-top),var(--light-bottom));box-shadow:inset 0 .8px 1px #3c11072b,inset 0 -.7px .6px #ffffff59,0 .4px .7px #ffffff70;
-  transition:transform .11s,filter .11s
+  transition:transform 135ms,filter 135ms
 }
-.window-lights svg{width:14px;height:14px;opacity:0;transition:opacity .12s,transform .11s}
+.window-lights svg{width:14px;height:14px;opacity:0;transition:opacity 135ms,transform 135ms}
 .window-lights button[data-window=close]{--light-top:#ff625b;--light-bottom:#ff7d76;color:#950907}
 .window-lights button[data-window=minimize]{--light-top:#ffb517;--light-bottom:#ffd134;color:#a73d00}
 .window-lights button[data-window=zoom]{--light-top:#39bf16;--light-bottom:#88d966;color:#1b6500}
@@ -116,7 +116,7 @@ body.inactive .window-lights button::before{background:#d4dae4b3;box-shadow:inse
 body.inactive[data-theme=Astro] .window-lights button::before{background:#878a9390}
 body.inactive .window-lights button svg{color:#464c58}
 .window-lights:is(:hover,:has(:focus-visible)) svg{opacity:1}
-.window-lights button:active:hover::before,.window-lights button:active:hover svg{transform:scale(1.12);filter:brightness(.94)}
+.window-lights button.held::before,.window-lights button.held svg{transform:scale(1.12);filter:brightness(.94)}
 body.lights-right .workspace-header{padding:0 10px 0 22px}
 body.lights-right .window-lights{order:5;flex-direction:row-reverse}
 body.lights-right #desktop-tools-menu{right:94px}
