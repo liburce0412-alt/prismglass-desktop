@@ -63,7 +63,7 @@ use crate::{
 use gdi::{Surface, other, repaint, rgb};
 
 const CLASS: PCWSTR = w!("PrismGlassScreenshotShelf");
-const TOP_SURFACE: PCWSTR = w!("PrismGlass.TopSurface");
+pub const TOP_SURFACE: PCWSTR = w!("PrismGlass.TopSurface");
 static ACTIVE_SHELF: AtomicIsize = AtomicIsize::new(0);
 const WM_ACTION: u32 = WM_APP + 77;
 const WM_RESERVE_TOP: u32 = WM_APP + 78;
@@ -2122,11 +2122,7 @@ fn fit_in(scope: RECT, rect: &mut RECT) {
 }
 
 fn shelf_top(area: RECT, occupied_bottom: i32, gap: i32) -> i32 {
-    if occupied_bottom <= area.top {
-        area.top
-    } else {
-        occupied_bottom.saturating_add(gap)
-    }
+    crate::avoidance::shelf_top(area.top, occupied_bottom, gap)
 }
 
 fn dpi_scale(hwnd: HWND, amount: i32) -> i32 {
