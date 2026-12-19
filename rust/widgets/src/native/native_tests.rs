@@ -694,6 +694,39 @@ fn windows_drag_to_second_active_monitor_and_restore_owned_layout() {
 }
 
 #[test]
+fn year_dots_calendar_button_opens_without_toggling_an_existing_calendar_off() {
+    let _window = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = WidgetOptions::new(dir.path().into());
+    let _private = PrivateDesktop::new(&mut options).unwrap();
+    let handle = start(options).unwrap();
+    handle.show_widget(Kind::YearDots).unwrap();
+    wait_until(|| visibility(&handle, Kind::YearDots));
+    let year = frame(&handle, Kind::YearDots).unwrap().0;
+    let click_calendar = || {
+        let dpi = unsafe { GetDpiForWindow(year) }.max(96);
+        let x = (178 * dpi / 96) as isize;
+        let y = (176 * dpi / 96) as isize;
+        let at = LPARAM((y << 16) | x);
+        unsafe {
+            SendMessageW(year, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at));
+            SendMessageW(year, WM_LBUTTONUP, Some(WPARAM(0)), Some(at));
+        }
+    };
+    click_calendar();
+    wait_until(|| visibility(&handle, Kind::Calendar));
+    let original = frame(&handle, Kind::Calendar).unwrap().0;
+    click_calendar();
+    // The mouse messages have been dispatched synchronously to the widget
+    // thread. A broken toggle would have persisted disabled and hidden it.
+    assert!(visibility(&handle, Kind::Calendar));
+    assert_eq!(frame(&handle, Kind::Calendar).unwrap().0, original);
+    assert!(saved(dir.path()).unwrap().layouts[&Kind::Calendar].visible);
+    handle.close().unwrap();
+    handle.wait().unwrap();
+}
+
+#[test]
 fn windows_native_ambient_actions_move_art_then_reduce_to_a_stable_scene() {
     let _window = WINDOWS
         .lock()
