@@ -37,11 +37,18 @@ internal static class TestRainmeterExit {
   return DefWindowProc(window,message,sender,data);
  }
  static IntPtr Window(string type,string title){var definition=new WindowClass{callback=callback,className=type};if(RegisterClass(ref definition)==0)throw new Exception("Fixture class registration failed");var window=CreateWindowEx(0,type,title,0,-16000,-16000,1,1,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);if(window==IntPtr.Zero)throw new Exception("Fixture window creation failed");return window;}
+ // A name ending in .ready must only become visible after the contents have
+ // been written and its handle closed. The fixtures use separate GUID paths.
+ internal static void PublishReady(string path,string value){
+  string pending=path+".writing";
+  File.WriteAllText(pending,value);
+  File.Move(pending,path);
+ }
  static int Fixture(string nextMode,string target){
   mode=nextMode;log=target;callback=Receive;
   IntPtr control=mode=="skin-only"?IntPtr.Zero:Window("DummyRainWClass","Rainmeter control window");
   if(mode=="foreign"||mode=="prism"||mode=="skin-only")skin=Window("RainmeterMeterWindow",Path.Combine(Path.GetDirectoryName(log),mode=="prism"?"PrismGlass\\Dock\\Main.ini":"UserClock\\Clock.ini"));
-  File.WriteAllText(log+".ready",(control==IntPtr.Zero?skin:control).ToInt64().ToString());Application.Run();GC.KeepAlive(callback);return 0;
+  PublishReady(log+".ready",(control==IntPtr.Zero?skin:control).ToInt64().ToString());Application.Run();GC.KeepAlive(callback);return 0;
  }
  sealed class Host : IDisposable {
   public readonly Process Process;public readonly string Log;public readonly IntPtr Handle;
