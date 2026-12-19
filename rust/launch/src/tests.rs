@@ -41,6 +41,7 @@ fn each_product_keeps_the_last_ready_version_through_failure_and_retry() -> Resu
     for product in [Product::Desktop, Product::Companion] {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
+        update_policy::set_automatic(root, product, true)?;
         let v1 = manifest(product, "0.1.0", "aaaaaaaaaaaaaaaa");
         let v2 = manifest(product, "0.1.1", "bbbbbbbbbbbbbbbb");
         write(&root.join("seed.json"), &v1)?;
@@ -107,4 +108,68 @@ fn product_manifest_validates_identity_file_set_and_declared_release() {
         }
         assert!(invalid.validate(Product::Desktop).is_err());
     }
+}
+
+#[test]
+fn desktop_update_check_stays_metadata_only_until_explicit_opt_in() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let product = Product::Desktop;
+    let old = manifest(product, "0.0.7", "aaaaaaaaaaaaaaaa");
+    let next = manifest(product, "0.0.8", "bbbbbbbbbbbbbbbb");
+    write(&root.join("seed.json"), &old)?;
+    assert!(!update_policy::automatic(root, product)?);
+    assert!(update_policy::automatic(root, Product::Companion)?); // unaffected product defaults
+    let calls = std::cell::RefCell::new(Vec::new());
+    let check = || {
+        update_policy::query(
+            root,
+            product,
+            "fixture",
+            || update_policy::automatic(root, product),
+            |url, _, out| {
+                calls.borrow_mut().push(url.to_string());
+                if url.ends_with("/manifest.json") {
+                    serde_json::to_writer(out, &next)?;
+                } else {
+                    write!(
+                        out,
+                        "{} {}",
+                        next.release.build,
+                        url.rsplit('/').next().unwrap()
+                    )?;
+                }
+                Ok(())
+            },
+        )
+    };
+    let checked = check()?;
+    assert_eq!(checked.available.as_deref(), Some("0.0.8"));
+    assert!(!checked.staged);
+    assert_eq!(
+        calls.borrow().as_slice(),
+        ["fixture/prismglass-desktop-channel/manifest.json"]
+    );
+    assert!(!root.join("offered.json").exists() && !root.join("versions").exists());
+    update_policy::set_automatic(root, product, true)?;
+    calls.borrow_mut().clear();
+    assert!(check()?.staged);
+    assert_eq!(calls.borrow().len(), 1 + next.files.len());
+    assert_eq!(
+        offered(root, product, &State::default(), &old.release)?,
+        Some(next.release.clone())
+    );
+    update_policy::set_automatic(root, product, false)?;
+    assert_eq!(
+        offered(root, product, &State::default(), &old.release)?,
+        None
+    ); // revocation survives restart
+       // Deliberately running the installer is separate authorization to try that exact build, not enable background updates.
+    write(&root.join("installer-offered.json"), &next.release)?;
+    assert_eq!(
+        offered(root, product, &State::default(), &old.release)?,
+        Some(next.release)
+    );
+    assert!(!update_policy::automatic(root, product)?);
+    Ok(())
 }
