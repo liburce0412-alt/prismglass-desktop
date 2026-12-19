@@ -2,28 +2,94 @@ use super::*;
 use crate::{
     appearance::Appearance,
     desktop::{DockSettings, choose_file},
-    dock::Edge,
+    monitor_preferences::{self, Choices},
     weather,
 };
 use prismglass_weather::{Place, WeatherClient};
 use prismglass_widgets::{WidgetKind, widget_settings};
 use std::{fs, sync::mpsc, thread};
 
+fn monitor_name(index: usize, screen: &Screen) -> String {
+    let b = screen.display.bounds;
+    format!("显示器 {} · {} × {}", index + 1, b.right - b.left, b.bottom - b.top)
+}
+
+fn choices(saved: &Value, dock: &DockSettings) -> Choices {
+    Choices::from_saved(saved, dock.enabled, dock.top_bar, dock.edge, dock.edge_offset)
+}
+
 fn monitor_snapshot(host: &Host<'_>) -> Value {
-    let rows = host.screens.iter().enumerate().map(|(index, screen)| {
+    let sidebars = &host.appearance.data["sidebars"];
+    let mut rows = Vec::new();
+    for (index, screen) in host.screens.iter().enumerate() {
         let d = &screen.display;
-        let saved = &host.appearance.data["sidebars"][&d.id];
-        let [left, right, ..] = host.appearance.sides(&d.id);
-        let dock = &screen.settings;
-        let enabled = saved["enabled"].as_bool().unwrap_or(true);
-        let option = |key: &str, fallback: bool| if enabled { fallback } else { saved[key].as_bool().unwrap_or(true) };
-        json!({"id":d.id,"name":format!("显示器 {} · {} × {}",index+1,d.bounds.right-d.bounds.left,d.bounds.bottom-d.bounds.top),
-            "primary":d.primary, "connected":true,"enabled":enabled,
-            "top":option("top", dock.top_bar),"left":option("left",left),"right":option("right",right),
-            "dock":option("dock",dock.enabled),"dockOffset":dock.edge_offset,
-            "edge":match dock.edge { Edge::Bottom=>"bottom", Edge::Left=>"left", Edge::Right=>"right" }})
-    }).collect::<Vec<_>>();
+        let mut row = choices(&sidebars[&d.id], &screen.settings).row(&d.id, &monitor_name(index, screen));
+        row["connected"] = json!(true);
+        row["primary"] = json!(d.primary);
+        row["bounds"] = json!({"x":d.bounds.left,"y":d.bounds.top,"width":d.bounds.right-d.bounds.left,
+            "height":d.bounds.bottom-d.bounds.top});
+        rows.push(row);
+    }
+    // An explicit internal-only session does not claim that deliberately
+    // excluded hardware has been disconnected.
+    if !host.internal_only {
+        for id in monitor_preferences::saved_ids(&host.data_root, sidebars) {
+            if host.screens.iter().any(|screen| screen.display.id == id) {
+                continue;
+            }
+            let saved = &sidebars[&id];
+            let name = saved["lastKnownName"].as_str().filter(|s| !s.is_empty())
+                .unwrap_or("未连接的显示器");
+            let result = load_offline_dock(&host.data_root, &id);
+            let mut row = choices(saved, &result.as_ref().cloned().unwrap_or_default()).row(&id, name);
+            if result.is_err() {
+                row["editable"] = json!(false);
+            }
+            rows.push(row);
+        }
+    }
     Value::Array(rows)
+}
+
+fn load_offline_dock(root: &std::path::Path, id: &str) -> Result<DockSettings> {
+    // Keep malformed/nonregular files intact even when appearance knows the ID.
+    let path = monitor_preferences::dock_file(root, id);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if !meta.is_file() || meta.len() > monitor_preferences::DOCK_LIMIT => {
+            return Err("离线显示器的 Dock 设置异常，未覆盖原文件".into());
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    DockSettings::load(root, id)
+}
+
+struct OfflineDock {
+    id: String,
+    previous: Option<Vec<u8>>,
+    next: DockSettings,
+}
+
+impl OfflineDock {
+    fn capture(root: &std::path::Path, id: &str, next: DockSettings) -> Result<Self> {
+        let path = monitor_preferences::dock_file(root, id);
+        let previous = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self { id: id.into(), previous, next })
+    }
+
+    fn rollback(&self, root: &std::path::Path) -> Result<()> {
+        let path = monitor_preferences::dock_file(root, &self.id);
+        if let Some(bytes) = &self.previous {
+            crate::desktop::save_bytes(&path, bytes)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
 }
 
 fn value_names(values: &Value) -> Result<Vec<WidgetKind>> {
@@ -137,6 +203,7 @@ impl Workspace {
             .map(|screen| screen.settings.clone())
             .collect::<Vec<_>>();
         let display = &host.screens[index].display.id;
+        let mut offline_docks = Vec::new();
         let mut visible = None;
         let mut auto_hide = None;
         let mut lock = None;
@@ -149,7 +216,7 @@ impl Workspace {
                     .ok_or("数值超出范围")
             };
             match key.as_str() {
-                "monitors" => update_monitors(host, value, &mut data, &mut docks)?,
+                "monitors" => offline_docks = update_monitors(host, value, &mut data, &mut docks)?,
                 "desktopWidgets" => visible = Some(value_names(value)?),
                 "autoHideWidgets" => auto_hide = Some(value_names(value)?),
                 "layoutLocked" => {
@@ -225,11 +292,16 @@ impl Workspace {
             host.launcher_hotkey
                 .bind(host.owner.0, key.as_str().unwrap())?;
         }
+        let mut offline_saved = 0;
         let save = (|| -> Result<()> {
             for (i, dock) in docks.into_iter().enumerate() {
                 if dock != old_docks[i] {
                     host.update_dock(i, dock)?;
                 }
+            }
+            for change in &offline_docks {
+                change.next.save(&host.data_root, &change.id)?;
+                offline_saved += 1;
             }
             next.save(&host.data_root)?;
             if visible.is_some() || auto_hide.is_some() || lock.is_some() {
@@ -242,6 +314,13 @@ impl Workspace {
             Ok(())
         })();
         if let Err(error) = save {
+            let mut offline_rollback_failed = false;
+            for change in offline_docks[..offline_saved].iter().rev() {
+                if let Err(rollback) = change.rollback(&host.data_root) {
+                    eprintln!("Could not roll back offline display preferences: {rollback}");
+                    offline_rollback_failed = true;
+                }
+            }
             for (i, dock) in old_docks.into_iter().enumerate() {
                 if host.screens[i].settings != dock {
                     let _ = host.update_dock(i, dock);
@@ -249,7 +328,11 @@ impl Workspace {
             }
             let _ = host.launcher_hotkey.bind(host.owner.0, &old_key);
             let _ = host.appearance.save(&host.data_root);
-            return Err(error);
+            return if offline_rollback_failed {
+                Err(format!("{error}；无法回退已写入的离线显示器设置，请重开核对").into())
+            } else {
+                Err(error)
+            };
         }
         host.appearance = next;
         for screen in &mut host.screens {
@@ -343,33 +426,40 @@ fn update_monitors(
     value: &Value,
     data: &mut Value,
     docks: &mut [DockSettings],
-) -> Result<()> {
-    for row in value.as_array().ok_or("缺少屏幕列表")? {
+) -> Result<Vec<OfflineDock>> {
+    let mut offline = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let known = monitor_preferences::saved_ids(&host.data_root, &data["sidebars"]);
+    let rows = value.as_array().filter(|rows| rows.len() <= 64).ok_or("无效的屏幕列表")?;
+    for row in rows.iter().filter(|row| row.get("edits").is_some()) {
         let id = row["id"].as_str().ok_or("缺少屏幕标识")?;
-        let index = host
-            .screens
-            .iter()
-            .position(|s| s.display.id == id)
-            .ok_or("显示器已断开，请重试")?;
-        let saved = &mut data["sidebars"][id];
-        for key in ["enabled", "top", "left", "right", "dock"] {
-            saved[key] = json!(row[key].as_bool().ok_or("显示器开关无效")?);
-        }
-        let dock = &mut docks[index];
-        dock.enabled = row["enabled"] == true && row["dock"] == true;
-        dock.top_bar = row["enabled"] == true && row["top"] == true;
-        dock.edge_offset = row["dockOffset"]
-            .as_u64()
-            .filter(|v| *v <= 200)
-            .ok_or("Dock 边距超出范围")? as u32;
-        dock.edge = match row["edge"].as_str() {
-            Some("bottom") => Edge::Bottom,
-            Some("left") => Edge::Left,
-            Some("right") => Edge::Right,
-            _ => return Err("Dock 停靠位置无效".into()),
+        if !seen.insert(id) { return Err("重复的显示器更改".into()); }
+        let live = host.screens.iter().position(|screen| screen.display.id == id);
+        let old = if let Some(index) = live {
+            docks[index].clone()
+        } else if !host.internal_only && known.contains(id) {
+            load_offline_dock(&host.data_root, id)?
+        } else {
+            return Err("无法核对离线显示器，请重新连接后重试".into());
         };
+        let before = choices(&data["sidebars"][id], &old);
+        let after = before.apply(row)?;
+        if before == after { continue; }
+        let saved = &mut data["sidebars"][id];
+        after.record(saved);
+        let mut next = old.clone();
+        next.enabled = after.enabled && after.dock;
+        next.top_bar = after.enabled && after.top;
+        next.edge = after.edge;
+        next.edge_offset = after.offset;
+        if let Some(index) = live {
+            saved["lastKnownName"] = json!(monitor_name(index, &host.screens[index]));
+            docks[index] = next;
+        } else if next != old {
+            offline.push(OfflineDock::capture(&host.data_root, id, next)?);
+        }
     }
-    Ok(())
+    Ok(offline)
 }
 
 type SearchReply = std::result::Result<(Vec<Place>, bool), String>;
@@ -430,5 +520,38 @@ impl Search {
             Err(error) => (!self.results.is_empty(), error),
         };
         browser.send(json!({"type":"weather-results","request":self.request,"places":self.results,"more":more,"error":error}))
+    }
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+    use crate::dock::Edge;
+
+    #[test]
+    fn offline_dock_roundtrip_only_touches_the_target_and_preserves_prior_bytes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        let first = DockSettings { edge: Edge::Left, edge_offset: 20, ..DockSettings::default() };
+        first.save(root, "primary-negative")?;
+        let first_file = monitor_preferences::dock_file(root, "primary-negative");
+        let orig_first = fs::read(first_file.clone())?;
+        let other = DockSettings { edge: Edge::Right, edge_offset: 38, ..DockSettings::default() };
+        other.save(root, "saved-unplugged")?;
+        let file = monitor_preferences::dock_file(root, "saved-unplugged");
+        let prior = fs::read(&file)?;
+        let next = DockSettings { edge: Edge::Bottom, edge_offset: 102, ..load_offline_dock(root,"saved-unplugged")? };
+        let change = OfflineDock::capture(root, "saved-unplugged", next)?;
+        change.next.save(root, &change.id)?;
+        let restored = DockSettings::load(root, &change.id)?;
+        assert_eq!(restored.edge, Edge::Bottom);
+        assert_eq!(restored.edge_offset, 102);
+        assert_eq!(fs::read(&first_file)?, orig_first);
+        change.rollback(root)?;
+        assert_eq!(fs::read(&file)?, prior);
+        fs::write(&file, b"invalid; don't rewrite")?;
+        assert!(load_offline_dock(root,"saved-unplugged").is_err());
+        assert_eq!(fs::read(&file)?, b"invalid; don't rewrite");
+        Ok(())
     }
 }

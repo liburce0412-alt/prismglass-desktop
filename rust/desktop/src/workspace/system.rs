@@ -1,5 +1,5 @@
 use super::*;
-use crate::{appearance, local_tools, updates};
+use crate::{appearance, local_tools, recognition_job::{Outcome, RecognitionJob}, updates};
 use std::{
     ffi::OsString,
     fs,
@@ -277,19 +277,24 @@ type Pending = Option<mpsc::Receiver<Reply>>;
 
 #[derive(Default)]
 pub(super) struct Recognition {
-    pending: Pending,
+    job: RecognitionJob<Reply>,
     text: String,
 }
 
 impl Recognition {
     pub(super) fn clear(&mut self) {
-        self.pending = None;
+        self.job.cancel();
         self.text.clear();
     }
 
+    fn clear_from_ui(&mut self, browser: &Browser) -> Result<()> {
+        self.clear();
+        self.send(browser, if self.job.busy() { "正在取消…" } else { "已清除" }, false)
+    }
+
     fn capture(&mut self, host: &Host<'_>, index: usize, browser: &Browser) -> Result<()> {
-        if self.pending.is_some() {
-            return Ok(());
+        if self.job.busy() {
+            return self.send(browser, if self.job.canceling() { "正在取消…" } else { "正在识别…" }, false);
         }
         let (python, models) = local_tools::npu_config(&host.data_root)?;
         self.text.clear();
@@ -300,37 +305,27 @@ impl Recognition {
         let image = prismglass_shelf::capture_region(host.screens[index].display.bounds);
         browser.reveal();
         let image = image?;
-        let (tx, rx) = mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("PrismGlass local recognition".into())
-            .spawn(move || {
-                let result = (|| -> Result<Value> {
-                    let mut data = Vec::new();
-                    image.write_png(&mut data)?;
-                    local_tools::recognize(python, models, data)
-                })();
-                let _ = tx.send(result.map_err(|e| e.to_string()));
-            })?;
-        self.pending = Some(rx);
+        self.job.start(move |cancel| {
+            let result = (|| -> Result<Value> {
+                cancel.check()?;
+                let mut data = Vec::new();
+                image.write_png(&mut data)?;
+                local_tools::recognize_with_cancel(python, models, data, Some(&cancel))
+            })();
+            result.map_err(|e| e.to_string())
+        })?;
         Ok(())
     }
 
     fn send(&self, browser: &Browser, message: &str, error: bool) -> Result<()> {
-        browser.send(json!({"type":"npu-result","text":self.text,"error":error,"message":message,"busy":false}))
+        browser.send(json!({"type":"npu-result","text":self.text,"error":error,"message":message,
+            "busy":self.job.busy(),"canceling":self.job.canceling()}))
     }
 
     pub(super) fn poll(&mut self, browser: &Browser) -> Result<()> {
-        let Some(rx) = self.pending.as_ref() else {
-            return Ok(());
-        };
-        let result = match rx.try_recv() {
-            Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return Ok(()),
-            Err(_) => Err("本机识别进程已退出".into()),
-        };
-        self.pending = None;
-        match result {
-            Ok(value) => {
+        let Some(outcome) = self.job.poll() else { return Ok(()) };
+        match outcome {
+            Outcome::Finished(Ok(value)) => {
                 self.text = value.as_str().unwrap_or("").to_owned();
                 self.send(
                     browser,
@@ -342,7 +337,9 @@ impl Recognition {
                     false,
                 )
             }
-            Err(error) => self.send(browser, &error, true),
+            Outcome::Finished(Err(error)) => self.send(browser, &error, true),
+            Outcome::Canceled => self.send(browser, "已取消", false),
+            Outcome::WorkerStopped => self.send(browser, "本机识别进程已退出", true),
         }
     }
 }
@@ -370,28 +367,42 @@ impl UpdateStatus {
                 "",
             );
         };
-        if self.pending.is_some() {
+        // Never discard a user's revocation just because an older network
+        // operation is busy. Persist this local-only launcher setting in message
+        // order, then replace the old response; the download watcher cancels it.
+        if let Some(on) = automatic {
+            if let Err(error) = updates::launch_command(
+                &launcher,
+                &["--automatic-updates", if on { "on" } else { "off" }],
+            ) {
+                return self.send(browser, "error", &error.to_string(), "");
+            }
+            self.automatic = on;
+            self.pending = None;
+        } else if self.pending.is_some() {
             return self.send(browser, "checking", "正在读取更新状态…", "");
+        }
+        let check = check || automatic == Some(true);
+        if check {
+            self.send(browser, "checking", "正在检查独立桌面更新…", "")?;
         }
         let (tx, rx) = mpsc::sync_channel(1);
         thread::Builder::new()
             .name("PrismGlass desktop update status".into())
             .spawn(move || {
                 let result = (|| -> Result<Value> {
-                    if let Some(on) = automatic {
-                        updates::launch_command(
-                            &launcher,
-                            &["--automatic-updates", if on { "on" } else { "off" }],
-                        )?;
-                    }
-                    if check {
-                        updates::launch_command(&launcher, &["--check-updates"])?;
-                    }
+                    let checked = if check {
+                        updates::launch_command(&launcher, &["--check-updates"])?
+                    } else {
+                        String::new()
+                    };
                     let mut value: Value = serde_json::from_str(&updates::launch_command(
                         &launcher,
                         &["--update-status"],
                     )?)?;
                     value["checked"] = json!(check);
+                    value["available"] =
+                        json!(checked.lines().find_map(|s| s.strip_prefix("available=")));
                     Ok(value)
                 })();
                 let _ = tx.send(result.map_err(|e| e.to_string()));
@@ -418,8 +429,24 @@ impl UpdateStatus {
         if let Some(latest) = value["pending"]["version"].as_str() {
             return self.send(
                 browser,
-                "ready",
-                "新版已通过校验，将在下次启动时试用。",
+                if self.automatic {
+                    "ready"
+                } else {
+                    "installer-ready"
+                },
+                if self.automatic {
+                    "新版已通过校验，将在下次启动时试用。"
+                } else {
+                    "已手动安装此版本，将在下次启动时试用；自动更新仍关闭。"
+                },
+                latest,
+            );
+        }
+        if let Some(latest) = value["available"].as_str() {
+            return self.send(
+                browser,
+                "available",
+                "发现新版本，尚未暂存。可开启自动更新后重新检查。",
                 latest,
             );
         }
@@ -506,7 +533,7 @@ impl Workspace {
                 local_tools::shell(owner, &launcher.to_string_lossy())?;
             }
             "npu-read" => self.npu_status(host)?,
-            "npu-clear" => self.recognition.clear(),
+            "npu-clear" => self.recognition.clear_from_ui(&self.browser)?,
             "npu-copy" => match clipboard(owner, &self.recognition.text) {
                 Ok(()) => self.recognition.send(&self.browser, "已复制", false)?,
                 Err(error) => self

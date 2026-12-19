@@ -90,7 +90,7 @@ window.PrismDesktop = {
       document.querySelector('.settings-scroll').scrollTop = 0;
     });
   },
-  extend({section,settings,fields,choice,note,change,element}) {
+  extend({section,settings,fields,choice,note,change,changeMonitor,element}) {
     switch (section) {
       case 'welcome': {
         const descriptions = fields.querySelectorAll('.setting-row small');
@@ -154,8 +154,8 @@ window.PrismDesktop = {
             select.append(element('option','Dock · '+label,{value:side}));
           }
           select.value = monitor.edge;
-          select.onchange = () => change('monitors',settings.monitors.map(item =>
-            item.id === monitor.id ? {...item,edge:select.value} : item));
+          select.disabled = monitor.editable === false;
+          select.onchange = () => changeMonitor(monitor.id,'edge',select.value);
           card.querySelector('h3').prepend(select);
           const offset=card.querySelector('input[type=range]');
           if (offset) {
