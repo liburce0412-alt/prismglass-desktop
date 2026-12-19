@@ -5,6 +5,38 @@ on:
 permissions:
   contents: read
 jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Pinned 2.0.1 web/Lua reference; never execute an installed user's application.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Portable model and persistence regressions
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked --workspace --exclude prismglass-display
+      - name: Isolated workbench, editor, optics, bookmarks and 2.0.1 comparison
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.62.0
+          python -m playwright install --with-deps chromium
+          python -B rust/desktop/tests/test_workspace_lamps.py
+          python -B rust/desktop/tests/test_workspace_matrix.py
+          python -B rust/desktop/tests/test_workspace_matrix.py --reference
+          python -B rust/desktop/tests/test_bookmark_edit.py
+          python -B rust/desktop/tests/test_material_pixels.py
+          python -B rust/desktop/tests/test_editor_pause.py
   candidate:
     runs-on: windows-2022
     timeout-minutes: 90
@@ -47,7 +79,11 @@ jobs:
           # or a private test desktop. Do not run capture or physical-host suites.
           $cases = @(
             @('prismglass-desktop','--bin','prismglass-desktop','graphics::initial_backdrop_tests::native_startup_and_theme_replay_cannot_draw_fixture_scenery_by_default'),
-            @('prismglass-shelf','--lib','','win::capture_tests::real_shelf_clears_marked_window_in_both_open_orders_and_after_it_hides')
+            @('prismglass-shelf','--lib','','win::capture_tests::real_shelf_clears_marked_window_in_both_open_orders_and_after_it_hides'),
+            @('prismglass-launch','--lib','','windows::fixture_lifecycle::synthetic_candidate_requires_readiness_and_valid_assets'),
+            @('prismglass-widgets','--lib','','native::native_tests::year_dots_calendar_button_opens_without_toggling_an_existing_calendar_off'),
+            @('prismglass-widgets','--lib','','native::native_tests::isolated_sidebar_updates_share_personal_data_without_overwriting_a_draft'),
+            @('prismglass-widgets','--lib','','native::native_tests::restored_static_widget_has_a_frame_and_repeated_sync_leaves_settings_at_rest')
           )
           foreach ($case in $cases) {
             $sel = @($case[1]); if ($case[2]) { $sel += $case[2] }
@@ -56,6 +92,7 @@ jobs:
             if ($listed -cnotcontains "${name}: test") { throw "Missing native regression: $name" }
             cargo $tc test --locked -p $pkg @sel -- $name --exact
           }
+          ./rust/desktop/tests/TestHarnessLayout.ps1
           node tests/TestWeatherPresentation.js
           node tests/TestDockTransition.js
           node tests/TestGlassOutlineMessages.js
@@ -78,7 +115,25 @@ jobs:
           $actual = (& "$moved/prismglass-desktop-launcher.exe" --build-info | Out-String) | ConvertFrom-Json
           if ($actual.product -cne $r.product -or $actual.version -cne $r.version -or $actual.build -cne $r.build) { throw 'Relocated launcher identity mismatch' }
           $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-          [ordered]@{commit=$env:GITHUB_SHA; release=$actual; archive=(Split-Path -Leaf $zip); sha256=$sha; check='Relocated launcher build info, not interactive parity'} | ConvertTo-Json | Set-Content "$export/candidate.json"
+          $setup = Join-Path $folder ("prismglass-desktop-{0}-{1}-setup.exe" -f $r.version,$r.build)
+          $file = Get-Item -LiteralPath $setup
+          Copy-Item -LiteralPath $setup -Destination $export
+          $setupSha = (Get-FileHash -LiteralPath (Join-Path $export $file.Name) -Algorithm SHA256).Hash
+          if ($setupSha -cne (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash) { throw 'Installer copy changed' }
+          [ordered]@{commit=$env:GITHUB_SHA; release=$actual; archive=(Split-Path -Leaf $zip); sha256=$sha; setup=$file.Name; setupSha256=$setupSha; check='Relocated launcher build info, not interactive parity'} | ConvertTo-Json | Set-Content "$export/candidate.json"
+      - name: Verify isolated fresh install, shortcut target, hashes and uninstall
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'Disposable GitHub-hosted Windows runner required' }
+          $out = Join-Path $env:RUNNER_TEMP 'rust-desktop-candidate'
+          $export = Join-Path $out 'export'
+          $id = (Get-Content -LiteralPath "$export/candidate.json" -Raw | ConvertFrom-Json).release
+          $setup = Join-Path $out ("prismglass-desktop/{0}-{1}/prismglass-desktop-{0}-{1}-setup.exe" -f $id.version,$id.build)
+          $logs = Join-Path $out 'installer-test'
+          ./rust/validation/Test-ProductInstallers.ps1 -Product Desktop -DesktopSetup $setup -ScratchParent $env:RUNNER_TEMP -EvidenceDirectory $logs -InstallerIdentityOnly
+          $e = Get-Content -LiteralPath "$logs/installed-desktop.json" -Raw | ConvertFrom-Json
+          if ($e.nativeHostReadinessChecked -ne $false -or $e.desktop -cne ('{0}+{1}' -f $id.version,$id.build)) { throw 'Unexpected installer test receipt' }
+          Copy-Item -LiteralPath "$logs/installed-desktop.json" -Destination $export
       - uses: actions/upload-artifact@v4
         with:
           name: PrismGlass-Rust-desktop-preview
