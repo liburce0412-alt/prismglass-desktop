@@ -5,9 +5,11 @@ param(
     [string]$CoexistenceDirectory,
     [string]$DesktopUpgradeSetup,
     [ValidateSet('Both','Desktop')][string]$Product = 'Both',
-    [string]$EvidenceDirectory
+    [string]$EvidenceDirectory,
+    [switch]$InstallerIdentityOnly
 )
 $ErrorActionPreference = 'Stop'
+if ($InstallerIdentityOnly -and ($Product -ne 'Desktop' -or $DesktopUpgradeSetup)) { throw 'InstallerIdentityOnly accepts a single standalone desktop build; it cannot verify upgrade or readiness' }
 if ($Product -eq 'Both' -and !$CompanionSetup) { throw 'Supply CompanionSetup for the Both product path' }
 if ($Product -eq 'Desktop' -and ($CompanionSetup -or $CoexistenceDirectory)) {
     throw 'Desktop verification accepts only desktop installers and no companion coordination'
@@ -250,9 +252,11 @@ try {
             $content = [guid]::NewGuid().ToString('N')
             [IO.File]::WriteAllText($path, $content)
             $dataProof = @{Path=$path; Content=$content}
-            $native = Join-Path $repo 'rust/desktop/tests/TestIsolatedHost.ps1'
-            & $native -Executable $cases.Desktop.launcher -ReducedMotion -DataDirectory $retainedProfile -OutputDirectory $nativeOutput | Out-Host
-            Check $true 'Installed desktop launcher reached verified Windows readiness'
+            if (!$InstallerIdentityOnly) {
+                $native = Join-Path $repo 'rust/desktop/tests/TestIsolatedHost.ps1'
+                & $native -Executable $cases.Desktop.launcher -ReducedMotion -DataDirectory $retainedProfile -OutputDirectory $nativeOutput | Out-Host
+                Check $true 'Installed desktop launcher reached verified Windows readiness'
+            }
         }
         Uninstall-One Desktop
         Check ([IO.File]::ReadAllText($dataProof.Path) -ceq $dataProof.Content) 'Desktop uninstall preserved separate test data'
@@ -260,6 +264,7 @@ try {
             scope='Desktop only. A fresh temporary directory and the verified absent per-user desktop AppId and Start-menu group.'
             measuredAt=[DateTimeOffset]::Now.ToString('o')
             desktop=$cases.Desktop.build
+            nativeHostReadinessChecked=(!$InstallerIdentityOnly)
             installers=$installers
             checks=$results
         }
