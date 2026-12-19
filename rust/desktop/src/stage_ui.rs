@@ -29,6 +29,7 @@ use crate::{
     frame_pacing::next_deadline,
     graphics::Graphics,
     stage::{Stage, Thumbnail, WindowEntry, window_candidates},
+    stage_policy::Session,
     stage_preview::{self, Group, Pick, Rail},
     window_recovery::Recovery,
 };
@@ -50,6 +51,7 @@ pub struct StageWindow {
 
 struct View {
     stage: Stage,
+    session: Session,
     strip: Option<strip::Strip>,
     controls: Vec<(HWND, [i32; 4])>,
     font: Option<Font>,
@@ -119,7 +121,12 @@ unsafe extern "system" fn wnd_proc(
         };
         let result = match msg {
             WM_CLOSE => {
+                view.session.end();
+                if let Some(strip) = &mut view.strip {
+                    strip.cancel_gesture();
+                }
                 if let Some(rail) = &mut view.rail {
+                    rail.set_drag(None, None);
                     rail.hide();
                 }
                 view.layout_due = None;
@@ -148,7 +155,8 @@ unsafe extern "system" fn wnd_proc(
             WM_NCLBUTTONDOWN if view.stage.options.locked && wparam.0 == HTCAPTION as usize => {
                 return LRESULT(0);
             }
-            WM_COMMAND => view.command(hwnd, wparam.0 & 0xffff),
+            WM_COMMAND if view.session.open => view.command(hwnd, wparam.0 & 0xffff),
+            stage_preview::EVENT if !view.session.open => return LRESULT(0),
             stage_preview::EVENT => view.rail_event(hwnd, wparam.0 as u32, lparam),
             WM_MOUSEMOVE => {
                 let at = view.hit_thumbnail(lparam);
@@ -331,7 +339,7 @@ impl View {
         let selection = self.selection();
         let can_split = selection
             .iter()
-            .any(|&window| self.stage.group_of(window).is_some());
+            .any(|&window| self.stage.group_of(window).is_some_and(|group| self.stage.members(group).len() > 1));
         for &(child, _) in &self.controls {
             unsafe {
                 let enabled = match GetDlgCtrlID(child) as usize {
@@ -580,6 +588,14 @@ impl View {
         Ok(moving)
     }
 
+    fn split_selected(&mut self, hwnd: HWND, selected: &[HWND]) -> Result<()> {
+        let (group, focus) = self.stage.split_into_singletons(selected, self.area)?;
+        self.fill(Some(group));
+        self.thumbnails(hwnd, true)?;
+        self.pending_focus = Some(focus);
+        self.activate(hwnd)
+    }
+
     fn command(&mut self, hwnd: HWND, id: usize) -> Result<()> {
         self.pending_focus = None;
         let was_empty = self.group_ids.is_empty();
@@ -591,12 +607,7 @@ impl View {
                 self.thumbnails(hwnd, true)?;
                 caption(self.status, "窗口组已建立。")?;
             }
-            SPLIT => {
-                self.stage.split(&self.selection());
-                self.fill(None);
-                self.thumbnails(hwnd, false)?;
-                caption(self.status, "所选窗口已拆出。")?;
-            }
+            SPLIT => self.split_selected(hwnd, &self.selection())?,
             ACTIVATE => self.activate(hwnd)?,
             RESET => {
                 self.stage.restore();
@@ -644,6 +655,7 @@ impl StageWindow {
             }
             let mut state = Box::new(RefCell::new(View {
                 stage: Stage::with_recovery(recovery),
+                session: Session::default(),
                 strip: position.map(strip::Strip::new),
                 controls: Vec::new(),
                 font: None,
@@ -883,8 +895,14 @@ impl StageWindow {
             right: work.right.round() as i32,
             bottom: work.bottom.round() as i32,
         };
+        view.session.begin();
         if view.strip.is_some() {
-            view.refresh_strip(self.hwnd, true)?;
+            if let Err(error) = view.refresh_strip(self.hwnd, true) {
+                view.session.end();
+                view.stage.close();
+                unsafe { let _ = ShowWindow(self.hwnd, SW_HIDE); }
+                return Err(error);
+            }
             drop(view);
             self.advance_frame(Instant::now(), period);
             return Ok(());
@@ -927,6 +945,9 @@ impl StageWindow {
             return None;
         }
         let mut view = self.state.borrow_mut();
+        if !view.session.open {
+            return None;
+        }
         if view.period != period {
             view.period = period;
             view.layout_due = view.layout_due.map(|_| now);
@@ -996,7 +1017,8 @@ impl StageWindow {
         let Ok(mut view) = self.state.try_borrow_mut() else {
             return;
         };
-        if !view.stage.options.hide_covered
+        if !view.session.open
+            || !view.stage.options.hide_covered
             || view.coverage_due.is_some_and(|due| now < due)
             || view.layout_due.is_some()
             || unsafe {
@@ -1049,6 +1071,9 @@ impl StageWindow {
 
     pub fn bounds(&self) -> Option<Rect> {
         self.update_coverage(Instant::now());
+        if !self.state.try_borrow().ok()?.session.open {
+            return None;
+        }
         if let Ok(mut view) = self.state.try_borrow_mut()
             && view.strip.is_some()
             && !view.hidden_by_app

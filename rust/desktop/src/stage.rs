@@ -72,6 +72,20 @@ fn window_monitor(hwnd: HWND) -> Option<isize> {
     (!monitor.is_invalid()).then_some(monitor.0 as isize)
 }
 
+fn can_stage(hwnd: HWND) -> bool {
+    debug_assert_eq!(crate::stage_policy::MINIMIZE_BOX, WS_MINIMIZEBOX.0);
+    crate::stage_policy::can_stage(unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32)
+        && !Thumbnail::protected(hwnd)
+}
+
+fn require_minimize_box(hwnd: HWND) -> Result<()> {
+    if can_stage(hwnd) {
+        Ok(())
+    } else {
+        Err("所选窗口不支持最小化或受保护，不能加入台前调度。".into())
+    }
+}
+
 fn work_monitor(work: RECT) -> Option<isize> {
     if work.right <= work.left || work.bottom <= work.top {
         return None;
@@ -93,6 +107,7 @@ unsafe extern "system" fn enumerate(hwnd: HWND, value: LPARAM) -> BOOL {
         let style = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
         if pid == std::process::id()
             || !IsWindowVisible(hwnd).as_bool()
+            || !can_stage(hwnd)
             || GetWindow(hwnd, GW_OWNER).is_ok()
             || style.contains(WS_EX_TOOLWINDOW)
             || style.contains(WS_EX_NOACTIVATE)
@@ -188,6 +203,7 @@ impl Original {
         if !self.current() {
             return Err("所选窗口已经关闭".into());
         }
+        require_minimize_box(self.hwnd)?;
         check(self.hwnd)
     }
 
@@ -246,6 +262,8 @@ struct Transition {
 struct Group {
     monitor: isize,
     members: Vec<isize>,
+    // Split members use the recorded standalone shape, not the last tiled size.
+    standalone: bool,
 }
 
 #[derive(Default)]
@@ -273,6 +291,8 @@ impl Stage {
         self.windows.clear();
         self.groups.clear();
         self.id = 0;
+        self.skipped = 0;
+        self.layout_notice = "";
     }
 
     pub fn merge(&mut self, handles: &[HWND]) -> Result<u32> {
@@ -298,6 +318,7 @@ impl Stage {
             } else {
                 let hwnd = HWND(*key as _);
                 let identity = Identity::of(hwnd).ok_or("无法确认所选窗口身份")?;
+                require_minimize_box(hwnd)?;
                 check(hwnd)?;
                 captured.push((
                     *key,
@@ -325,8 +346,61 @@ impl Stage {
             .retain(|_, group| self.groups.contains_key(group));
         self.windows.extend(captured);
         self.id += 1;
-        self.groups.insert(self.id, Group { monitor, members });
+        self.groups.insert(self.id, Group { monitor, members, standalone: false });
         Ok(self.id)
+    }
+
+    /// Called only for prefiltered, visible windows on the strip's own monitor.
+    /// Enrollment records placement; it does not send window messages, switch,
+    /// arrange, minimize, or cancel a group transition.
+    pub(super) fn enroll_singleton(&mut self, hwnd: HWND, work: RECT) -> Result<()> {
+        let key = hwnd.0 as isize;
+        let monitor = work_monitor(work).ok_or("无法确定调度工作区的显示器")?;
+        if self.windows.contains_key(&key)
+            || window_monitor(hwnd) != Some(monitor)
+            || !can_stage(hwnd)
+            || unsafe { IsHungAppWindow(hwnd) }.as_bool()
+        {
+            return Ok(());
+        }
+        let identity = Identity::of(hwnd).ok_or("无法确认所选窗口身份")?;
+        let saved = placement(hwnd)?;
+        self.windows.insert(key, Original { hwnd, identity, placement: saved, applied: None });
+        self.id += 1;
+        self.groups.insert(self.id, Group { monitor, members: vec![key], standalone: false });
+        Ok(())
+    }
+
+    pub fn split_into_singletons(&mut self, handles: &[HWND], work: RECT) -> Result<(u32, HWND)> {
+        self.refresh_membership();
+        let monitor = work_monitor(work).ok_or("无法确定调度工作区的显示器")?;
+        let mut seen = std::collections::BTreeSet::new();
+        let detached = handles.iter().copied().filter_map(|hwnd| {
+            let key = hwnd.0 as isize;
+            let previous = self.group_of(hwnd)?;
+            let source = self.groups.get(&previous)?;
+            if source.members.len() <= 1 || source.monitor != monitor
+                || !seen.insert(key) || self.windows.get(&key)?.prepare().is_err()
+            {
+                return None;
+            }
+            Some(key)
+        }).collect::<Vec<_>>();
+        let first = *detached.first().ok_or("请选择当前屏幕上包含多个窗口的组成员。")?;
+        if self.transition.as_ref().is_some_and(|move_| move_.monitor == monitor) {
+            self.transition = None;
+        }
+        self.groups.retain(|_, group| {
+            group.members.retain(|key| !detached.contains(key));
+            !group.members.is_empty()
+        });
+        self.active.retain(|_, group| self.groups.contains_key(group));
+        let first_group = self.id + 1;
+        for key in detached {
+            self.id += 1;
+            self.groups.insert(self.id, Group { monitor, members: vec![key], standalone: true });
+        }
+        Ok((first_group, HWND(first as _)))
     }
 
     pub fn split(&mut self, handles: &[HWND]) {
@@ -402,7 +476,7 @@ impl Stage {
                     group.monitor = monitor;
                 } else {
                     group.members.retain(|key| !members.contains(key));
-                    additions.push(Group { monitor, members });
+                    additions.push(Group { monitor, members, standalone: false });
                 }
             }
         }
@@ -502,7 +576,11 @@ impl Stage {
             .iter()
             .map(|key| self.windows[key].hwnd)
             .collect::<Vec<_>>();
-        let layout = layout::arrange(work, &members, self.options);
+        let layout = if self.groups[&group].standalone {
+            layout::arrange_from(work, &members, self.options, Some(self.windows[&eligible[0]].placement))
+        } else {
+            layout::arrange(work, &members, self.options)
+        };
         self.layout_notice = layout.as_ref().err().copied().unwrap_or("");
         let mut failed = requested.saturating_sub(eligible.len());
         let mut motions = Vec::with_capacity(eligible.len());
@@ -511,6 +589,10 @@ impl Stage {
                 .windows
                 .get_mut(&key)
                 .expect("group member has original placement");
+            if !can_stage(window.hwnd) {
+                failed += 1;
+                continue;
+            }
             let iconic = unsafe { IsIconic(window.hwnd).as_bool() };
             let preserve = layout.is_err();
             let area = layout
@@ -601,6 +683,13 @@ impl Stage {
                 self.skipped += 1;
                 return false;
             }
+            if !can_stage(window.hwnd) {
+                // The app can withdraw WS_MINIMIZEBOX during an in-flight switch.
+                // Roll back only geometry still owned by Stage; do not move it again.
+                self.skipped += 1;
+                window.restore(&self.recovery);
+                return false;
+            }
             if move_.preserve {
                 return true;
             }
@@ -645,6 +734,7 @@ impl Stage {
                 .expect("minimize references tracked window");
             if !window.current()
                 || window_monitor(window.hwnd) != Some(animation.monitor)
+                || !can_stage(window.hwnd)
                 || unsafe { IsIconic(window.hwnd).as_bool() }
             {
                 continue;
@@ -1090,4 +1180,104 @@ pub fn verify_fixture(
     );
     crate::window_recovery::verify_crash(a.0, b.0)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod eligibility_tests {
+    use super::*;
+    use windows::core::w;
+
+    // Runs only with owned synthetic HWNDs. Reject before any recovery helper,
+    // placement mutation, thumbnail, capture, focus change or provider call.
+    #[test]
+    fn non_minimizable_window_is_rejected_before_grouping_or_applying_a_transition() -> Result<()> {
+        let _desk = crate::addons::IsolatedDesktop::open()?;
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {
+            fn drop(&mut self) { unsafe { let _ = DestroyWindow(self.0); } }
+        }
+        let mut style = WS_OVERLAPPEDWINDOW & !WS_MINIMIZEBOX;
+        let window = TestWindow(unsafe {
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), w!("Stage eligibility fixture"),
+                style | WS_VISIBLE, 115, 108, 338, 215, None, None, None, None)?
+        });
+        let original = window_rect(window.0)?;
+        let mut stage = Stage::default();
+        assert!(stage.merge(&[window.0]).is_err());
+        assert!(stage.group_of(window.0).is_none());
+        style |= WS_MINIMIZEBOX;
+        unsafe { SetWindowLongPtrW(window.0, GWL_STYLE, (style | WS_VISIBLE).0 as isize) };
+        let group = stage.merge(&[window.0])?;
+        let monitor = window_monitor(window.0).ok_or("Fixture display unavailable")?;
+        unsafe { SetWindowLongPtrW(window.0, GWL_STYLE, ((style & !WS_MINIMIZEBOX) | WS_VISIBLE).0 as isize) };
+        assert!(stage.activate(group, original, true).is_err());
+        assert_eq!(stage.group_of(window.0), Some(group));
+        stage.transition = Some(Transition {
+            start: Instant::now(),
+            duration: Duration::ZERO,
+            active: group,
+            monitor,
+            motions: vec![Motion {
+                window: window.0.0 as isize, preserve: false, from: original,
+                to: RECT { left: original.left + 41, ..original }, velocity: [0.; 4],
+            }],
+            minimize: vec![],
+        });
+        assert!(stage.tick().is_err());
+        assert_eq!(stage.skipped, 1);
+        assert_eq!(stage.active_on(original), None);
+        assert_eq!(window_rect(window.0)?, original);
+        assert!(!unsafe { IsIconic(window.0) }.as_bool());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod singleton_tests {
+    use super::*;
+    use windows::core::w;
+
+    #[test]
+    fn stage_enrollment_and_split_preserve_windows_until_activation() -> Result<()> {
+        let _desk = crate::addons::IsolatedDesktop::open()?;
+        struct TestWindow(HWND);
+        impl Drop for TestWindow {
+            fn drop(&mut self) { unsafe { let _ = DestroyWindow(self.0); } }
+        }
+        let make = |offset: i32| -> Result<TestWindow> {
+            Ok(TestWindow(unsafe {
+                CreateWindowExW(WINDOW_EX_STYLE(0), w!("Static"), w!("Stage singleton fixture"),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE, 110 + offset, 100 + offset,
+                    320, 203, None, None, None, None)?
+            }))
+        };
+        let (a, b, c) = (make(0)?, make(38)?, make(79)?);
+        let initial = [window_rect(a.0)?, window_rect(b.0)?, window_rect(c.0)?];
+        let work = initial[0];
+        let mut stage = Stage::default();
+        for hwnd in [a.0, b.0, c.0, c.0] {
+            stage.enroll_singleton(hwnd, work)?;
+        }
+        assert_eq!(stage.groups(work).count(), 3);
+        assert!(stage.active_on(work).is_none());
+        let spare = stage.group_of(c.0);
+        let merged = stage.merge(&[a.0, b.0])?;
+        let (selected, focus) = stage.split_into_singletons(&[b.0, b.0], work)?;
+        assert_eq!(focus, b.0);
+        assert_ne!(selected, merged);
+        assert_eq!(stage.members(selected), vec![b.0]);
+        assert_eq!(stage.members(merged), vec![a.0]);
+        assert_eq!(stage.group_of(c.0), spare);
+        assert!(stage.groups[&selected].standalone);
+        assert!(stage.split_into_singletons(&[b.0], work).is_err());
+        assert!(stage.active_on(work).is_none());
+        for (hwnd, prior) in [a.0, b.0, c.0].into_iter().zip(initial) {
+            assert_eq!(window_rect(hwnd)?, prior);
+            assert!(!unsafe { IsIconic(hwnd) }.as_bool());
+            assert!(stage.windows[&(hwnd.0 as isize)].applied.is_none());
+        }
+        stage.close();
+        assert_eq!(stage.groups(work).count(), 0);
+        Ok(())
+    }
 }

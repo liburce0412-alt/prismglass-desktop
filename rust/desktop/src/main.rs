@@ -10,6 +10,10 @@ mod backdrop_refresh;
 mod appearance_file;
 #[cfg(any(windows, test))]
 mod settings_file;
+#[cfg(any(windows, test))]
+mod monitor_preferences;
+#[cfg(any(windows, test))]
+mod recognition_job;
 
 #[cfg(windows)]
 mod addons;
@@ -61,6 +65,8 @@ mod probe;
 mod review;
 #[cfg(windows)]
 mod stage;
+#[cfg(any(windows, test))]
+mod stage_policy;
 #[cfg(windows)]
 mod stage_preview;
 #[cfg(windows)]

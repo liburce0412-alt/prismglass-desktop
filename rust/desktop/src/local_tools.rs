@@ -2,6 +2,7 @@ use crate::{
     Result,
     appearance::menu,
     desktop::{choose_file, save_json},
+    recognition_job::Cancel,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -63,8 +64,12 @@ impl Drop for Job {
 fn worker(
     command: &mut Command,
     time: Duration,
+    cancellation: Option<&Cancel>,
     pipes: impl FnOnce(ChildStdin, ChildStdout) -> Result<Value> + Send + 'static,
 ) -> Result<Value> {
+    if let Some(token) = cancellation {
+        token.check()?;
+    }
     let job = Job(unsafe { CreateJobObjectW(None, None)? });
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -95,12 +100,15 @@ fn worker(
         .spawn(move || {
             let _ = tx.send(pipes(input, output).map_err(|e| e.to_string()));
         })?;
-    let answer = rx.recv_timeout(time);
+    let answer = match cancellation {
+        Some(token) => token.wait(&rx, time).map_err(|error| error.to_string()),
+        None => rx.recv_timeout(time).map_err(|_| "本机工具超时或已退出".into()),
+    };
+    // Each invocation owns a fresh job; cancellation cannot terminate any
+    // process launched by another request. Release the child before replying.
     drop(job);
     let _ = child.wait();
-    answer
-        .map_err(|_| "本机工具超时或已退出")?
-        .map_err(Into::into)
+    answer?.map_err(Into::into)
 }
 
 fn cli() -> Result<PathBuf> {
@@ -171,6 +179,7 @@ fn read_quota(root: &Path) -> Result<Value> {
     let data = worker(
         &mut command,
         Duration::from_secs(12),
+        None,
         |mut input, output| {
             let mut reader = BufReader::new(output);
             writeln!(
@@ -215,6 +224,15 @@ pub(crate) fn npu_config(root: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((python, models))
 }
 pub(crate) fn recognize(python: PathBuf, models: PathBuf, image: Vec<u8>) -> Result<Value> {
+    recognize_with_cancel(python, models, image, None)
+}
+
+pub(crate) fn recognize_with_cancel(
+    python: PathBuf,
+    models: PathBuf,
+    image: Vec<u8>,
+    token: Option<&Cancel>,
+) -> Result<Value> {
     if image.len() > 16 * 1024 * 1024 {
         return Err("识别图片超过 16 MiB".into());
     }
@@ -231,6 +249,7 @@ pub(crate) fn recognize(python: PathBuf, models: PathBuf, image: Vec<u8>) -> Res
     let data = worker(
         &mut cmd,
         Duration::from_secs(30),
+        token,
         move |mut input, output| {
             serde_json::to_writer(&mut input, &json!({"image":STANDARD.encode(image)}))?;
             drop(input);
@@ -460,6 +479,70 @@ impl LocalTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn synthetic_ocr_child() -> Result<()> {
+        let Some(directory) = std::env::var_os("PRISMGLASS_TEST_OCR_CHILD_DIR") else {
+            return Ok(());
+        };
+        let directory = PathBuf::from(directory).canonicalize()?;
+        let temp = std::env::temp_dir().canonicalize()?;
+        assert_eq!(directory.parent(), Some(temp.as_path()));
+        assert!(directory.file_name().unwrap().to_string_lossy().starts_with("prism-ocr-cancel-"));
+        match std::env::var("PRISMGLASS_TEST_OCR_CHILD_MODE")?.as_str() {
+            "wait" => {
+                fs::File::options().write(true).create_new(true).open(directory.join("started"))?;
+                thread::sleep(Duration::from_secs(8));
+                fs::File::options().write(true).create_new(true).open(directory.join("escaped"))?;
+            }
+            "return" => println!("synthetic-ocr-fresh-result"),
+            _ => return Err("Unknown isolated child fixture mode".into()),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_owned_ocr_child_and_retry_with_a_new_job() -> Result<()> {
+        let fixture = tempfile::Builder::new().prefix("prism-ocr-cancel-").tempdir()?;
+        let root = fixture.path();
+        let exe = std::env::current_exe()?;
+        let child = |mode| {
+            let mut command = Command::new(&exe);
+            let test_module = module_path!().split_once("::").unwrap().1;
+            command.args(["--exact", &format!("{test_module}::synthetic_ocr_child"), "--nocapture"])
+                .env("PRISMGLASS_TEST_OCR_CHILD_DIR", root)
+                .env("PRISMGLASS_TEST_OCR_CHILD_MODE", mode);
+            command
+        };
+        let cancel = Cancel::default();
+        let ready = root.join("started");
+        let signal = cancel.clone();
+        let watcher = thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while !ready.is_file() && start.elapsed() < Duration::from_secs(12) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(ready.is_file(), "synthetic process did not start");
+            let at = std::time::Instant::now();
+            signal.request();
+            at
+        });
+        let read = |input: ChildStdin, output: ChildStdout| -> Result<Value> {
+            drop(input);
+            let mut buffer = String::new();
+            output.take(32_768).read_to_string(&mut buffer)?;
+            Ok(json!(buffer))
+        };
+        let stopped = worker(&mut child("wait"), Duration::from_secs(15), Some(&cancel), read);
+        let canceled_at = watcher.join().expect("watch fixture start");
+        assert!(canceled_at.elapsed() < Duration::from_secs(3));
+        assert!(stopped.unwrap_err().to_string().contains("已取消识别"));
+        assert!(!root.join("escaped").exists());
+        let clean = Cancel::default();
+        let answer = worker(&mut child("return"), Duration::from_secs(12), Some(&clean), read)?;
+        assert!(answer.as_str().unwrap().contains("synthetic-ocr-fresh-result"));
+        Ok(())
+    }
+
     #[test]
     fn account_windows_are_separate_and_unknown_is_not_full() {
         let data = json!({"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":32,"windowDurationMins":300,"resetsAt":123},"secondary":{"usedPercent":5,"windowDurationMins":10080,"resetsAt":456}}}});

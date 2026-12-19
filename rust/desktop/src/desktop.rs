@@ -42,11 +42,7 @@ pub(super) use crate::settings_file::save_bytes;
 #[cfg(test)]
 use crate::settings_file::persist_json;
 
-pub fn stable_key(value: &str) -> u64 {
-    value.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-    })
-}
+pub use crate::monitor_preferences::stable_key;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
@@ -295,13 +291,8 @@ impl DockSettings {
         }
     }
 
-    fn file(root: &Path, monitor: &str) -> PathBuf {
-        let key = stable_key(monitor);
-        root.join(format!("dock-{key:016x}.json"))
-    }
-
     pub fn load(root: &Path, monitor: &str) -> Result<Self> {
-        let file = Self::file(root, monitor);
+        let file = crate::monitor_preferences::dock_file(root, monitor);
         let data = match fs::read(&file) {
             Ok(data) => data,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -405,7 +396,7 @@ impl DockSettings {
         if self.edge_offset > MAX_DOCK_OFFSET {
             return Err("Invalid Dock edge offset".into());
         }
-        let target = Self::file(root, monitor);
+        let target = crate::monitor_preferences::dock_file(root, monitor);
         let order: Vec<_> = self
             .order
             .iter()
@@ -880,7 +871,7 @@ mod tests {
             DockSettings::load(root, "first-monitor").unwrap().edge,
             Edge::Left
         );
-        let file = DockSettings::file(root, "second-monitor");
+        let file = crate::monitor_preferences::dock_file(root, "second-monitor");
         let mut legacy: serde_json::Value =
             serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         legacy.as_object_mut().unwrap().remove("enabled");

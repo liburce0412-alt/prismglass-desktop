@@ -31,6 +31,10 @@ impl Strip {
         }
     }
 
+    pub(super) fn cancel_gesture(&mut self) {
+        self.gesture = None;
+    }
+
     fn save(&self) -> Result<()> {
         crate::desktop::save_json(&self.file, &serde_json::json!(self.offset))
     }
@@ -115,22 +119,22 @@ impl View {
         let Some(strip) = &mut self.strip else {
             return Ok(());
         };
-        if !force && (strip.scan > now || strip.gesture.is_some() || self.layout_due.is_some()) {
+        if !self.session.open
+            || !force && (strip.scan > now || strip.gesture.is_some() || self.layout_due.is_some())
+        {
             return Ok(());
         }
         strip.scan = now + Duration::from_millis(800);
         self.stage.refresh_membership();
-        let windows = window_candidates(self.work);
-        for item in &windows {
-            if self.stage.group_of(item.hwnd).is_none()
-                && unsafe { GetWindowLongPtrW(item.hwnd, GWL_STYLE) } as u32 & WS_MINIMIZEBOX.0 != 0
-            {
-                // Registration alone never moves a window. Do not let an
-                // unresponsive or elevated window block unrelated groups.
-                let _ = self.stage.merge(&[item.hwnd]);
-            }
-        }
         let front = unsafe { GetForegroundWindow() };
+        let windows = window_candidates(self.work);
+        let known_front = self.stage.group_of(front).is_some()
+            && windows.iter().any(|item| item.hwnd == front);
+        for item in &windows {
+            // Registration alone never moves a window. Do not let an
+            // unresponsive or elevated window block unrelated groups.
+            let _ = self.stage.enroll_singleton(item.hwnd, self.work);
+        }
         let active = self.stage.active_on(self.work);
         let current = self
             .stage
@@ -139,7 +143,8 @@ impl View {
         self.fill(current.or(active));
         self.position_strip(hwnd)?;
         self.thumbnails(hwnd, force)?;
-        if !force && self.edge_until.is_none() && current.is_some() && current != active {
+        let switched = self.session.foreground_switch(front.0 as isize, known_front, force);
+        if switched && self.edge_until.is_none() && current.is_some() && current != active {
             self.activate(hwnd)?;
         }
         Ok(())
@@ -224,10 +229,7 @@ impl View {
         };
         match action {
             Task::Merge(other) => self.merge_groups(hwnd, id, *other),
-            Task::Split(window) => {
-                self.stage.split(&[*window]);
-                self.refresh_strip(hwnd, true)
-            }
+            Task::Split(window) => self.split_selected(hwnd, &[*window]),
             Task::Restore => {
                 self.stage.restore();
                 self.refresh_strip(hwnd, true)
