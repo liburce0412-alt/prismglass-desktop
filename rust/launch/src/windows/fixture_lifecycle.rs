@@ -71,7 +71,7 @@ fn synthetic_candidate_requires_readiness_and_valid_assets() -> Result<()> {
         let sentinel = scratch.path().join("fixture-profile.txt");
         fs::write(&sentinel, "fixture profile")?;
         write(&root.join("seed.json"), &seed_host)?;
-        fs::write(root.join("updates-disabled"), "")?;
+        update_policy::set_automatic(&root, product, true)?; // test-only opt-in; nonempty fixture args never poll the network
         let old_dir = seed_host.release.dir(&root);
         let new_dir = next.release.dir(&root);
         fs::create_dir_all(&old_dir)?;
