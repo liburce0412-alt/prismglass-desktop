@@ -490,3 +490,6 @@ pub fn launch(product: Product) -> i32 {
         }
     }
 }
+
+#[cfg(test)]
+mod fixture_lifecycle;
