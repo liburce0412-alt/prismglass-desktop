@@ -9,6 +9,7 @@ param(
     [switch]$InstallerIdentityOnly
 )
 $ErrorActionPreference = 'Stop'
+if (-not ('PrismGlass.Validation.InstallerShortcut' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'InstallerShortcut.cs') }
 if ($InstallerIdentityOnly -and ($Product -ne 'Desktop' -or $DesktopUpgradeSetup)) { throw 'InstallerIdentityOnly accepts a single standalone desktop build; it cannot verify upgrade or readiness' }
 if ($Product -eq 'Both' -and !$CompanionSetup) { throw 'Supply CompanionSetup for the Both product path' }
 if ($Product -eq 'Desktop' -and ($CompanionSetup -or $CoexistenceDirectory)) {
@@ -127,9 +128,9 @@ function Install-One([string]$kind, [string]$Phase) {
     $actual = [IO.Path]::TrimEndingDirectorySeparator((Get-ItemProperty -LiteralPath $item.key).InstallLocation)
     Check ($actual -eq $item.dir) "$kind install record points at its isolated directory"
     Check (Test-Path -LiteralPath $item.link) "$kind Start menu shortcut exists"
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($item.link)
-    Check ($shortcut.TargetPath -eq $item.launcher) "$kind shortcut points to its own launcher"
-    $build = (Start-Exact $shortcut.TargetPath @('--build-info') -Capture) | ConvertFrom-Json
+    $linkTarget = [PrismGlass.Validation.InstallerShortcut]::VerifiedTarget($item.link, $item.launcher)
+    Check $true "$kind Start menu shortcut has no arguments and resolves to its own installed launcher"
+    $build = (Start-Exact $linkTarget @('--build-info') -Capture) | ConvertFrom-Json
     $manifest = Get-Content -LiteralPath (Join-Path $item.dir 'seed.json') -Raw | ConvertFrom-Json
     Check (($build.product -ceq $item.id) -and ($build.version -ceq $manifest.release.version) -and ($build.build -ceq $manifest.release.build)) "$kind installed entry reports its packaged Rust build"
     $files = Join-Path $item.dir ('versions/' + $build.version + '-' + $build.build)
