@@ -49,7 +49,7 @@ use windows::{
 #[cfg(test)]
 use crate::model::Task;
 use crate::{
-    Daylight, Theme, WidgetKind as Kind,
+    Daylight, Theme, WidgetKind as Kind, WidgetSettings,
     model::{Layout, State, cadence, illumination, parse_date, valid_title},
 };
 use canvas::{Canvas, Raster, error};
@@ -180,6 +180,7 @@ enum Command {
     ToggleAutoHide(Kind),
     LockLayout(bool),
     Settings {
+        expected: Option<WidgetSettings>,
         visible: Option<Vec<Kind>>,
         auto_hide: Option<Vec<Kind>>,
         layout_locked: Option<bool>,
@@ -277,7 +278,29 @@ impl WidgetHandle {
         auto_hide: Option<Vec<Kind>>,
         layout_locked: Option<bool>,
     ) -> io::Result<()> {
+        self.settings(None, visible, auto_hide, layout_locked)
+    }
+
+    /// Compare the published workbench settings on the widget owner before saving.
+    pub fn apply_settings_if_current(
+        &self,
+        expected: WidgetSettings,
+        visible: Option<Vec<Kind>>,
+        auto_hide: Option<Vec<Kind>>,
+        layout_locked: Option<bool>,
+    ) -> io::Result<()> {
+        self.settings(Some(expected), visible, auto_hide, layout_locked)
+    }
+
+    fn settings(
+        &self,
+        expected: Option<WidgetSettings>,
+        visible: Option<Vec<Kind>>,
+        auto_hide: Option<Vec<Kind>>,
+        layout_locked: Option<bool>,
+    ) -> io::Result<()> {
         self.confirm(|saved| Command::Settings {
+            expected,
             visible,
             auto_hide,
             layout_locked,
@@ -1425,11 +1448,36 @@ impl Host {
                 self.update_manager();
             }
             Command::Settings {
+                expected,
                 visible,
                 auto_hide,
                 layout_locked,
                 saved,
             } => {
+                if let Some(expected) = expected {
+                    let result = (|| -> io::Result<()> {
+                        let disk = self.state.current_widget_settings()?;
+                        let same_members = |a: &[Kind], b: &[Kind]| {
+                            a.len() == b.len() && a.iter().all(|kind| b.contains(kind))
+                        };
+                        let live = Kind::ALL.into_iter().filter(|&kind| self.enabled(kind)).collect::<Vec<_>>();
+                        if !same_members(&expected.visible, &disk.visible)
+                            || !same_members(&expected.visible, &live)
+                            || !same_members(&expected.auto_hide, &disk.auto_hide)
+                            || !self.state.data.auto_hide.iter().eq(disk.auto_hide.iter())
+                            || expected.layout_locked != disk.layout_locked
+                            || expected.layout_locked != self.state.data.layout_locked
+                        {
+                            return Err(io::Error::new(io::ErrorKind::WouldBlock,
+                                "组件设置已在其他入口更新；未覆盖其他修改。"));
+                        }
+                        Ok(())
+                    })();
+                    if result.is_err() {
+                        let _ = saved.send(result);
+                        return Ok(());
+                    }
+                }
                 let mut changes = Vec::new();
                 if let Some(requested) = visible {
                     for kind in Kind::ALL {

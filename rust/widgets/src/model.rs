@@ -467,6 +467,11 @@ pub(crate) struct State {
 }
 
 impl State {
+    #[cfg(windows)]
+    pub(crate) fn current_widget_settings(&self) -> io::Result<WidgetSettings> {
+        widget_settings(&self.root)
+    }
+
     pub(crate) fn open(root: &Path) -> io::Result<Self> {
         fs::create_dir_all(root)?;
         let root = root.canonicalize()?;
