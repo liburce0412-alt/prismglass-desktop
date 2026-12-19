@@ -88,3 +88,7 @@
 - 启动器另有 Windows 进程级自动用例 `windows::fixture_lifecycle::synthetic_candidate_requires_readiness_and_valid_assets`。只使用测试程序、临时配置和本地版本 0.0.7/0.0.8，不使用也不创建正式版本。覆盖子进程就绪才提升、退出未就绪时保留旧版、损坏文件不启动、就绪后回退和哨兵文件保留。Windows 交叉类型检查已通过；运行结果查本条 PR 对应检查。此用例不验证真实产品的 N/N+1 安装、网络下载或用户桌面。
 
 - [CPU OCR 合成文字与空图证据](evidence/issue-1/ocr-generated-cpu.json)：原先纯白 680×190 图误报 “[”（置信度 0.5724）。只排除逐像素完全一致的识别区域，不设低对比阈值。修复后横、竖图正确输出 PRISMGLASS，白、黑、彩色空图无文字；这不是 NPU 实测。备妥 `scripts/SetupNpuTools.ps1` 固定的两个模型和依赖后，用 `python -B rust/desktop/tests/test_ocr_aspect.py --root <model-root> --device CPU --font <font>` 可重跑。
+
+- 歌词 Windows CI 精确选择 7 个离线用例：8 个样式保存/重开、三种合成服务答复、取消过期结果、LRC 元数据/时间戳和空白行。不会访问在线音乐服务或个人曲库。只依据对应工作流的运行结果判断这些用例，不代替播放器/实际媒体会话验收。
+
+**W01–W24 隔离交互范围：** 本次 PR 的 Windows 回归用例 `all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads` 在非输入桌面逐个打开、隐藏、重新显示，核对实际窗口、位置、持久化开关，并用两次相反配置重启。工作流输出逐项 `WIDGET_LIFECYCLE`；只有完整用例通过并出现 `restored_all_24_across_two_starts=true` 才算这层全通过。关闭了设备数据、系统媒体、音量查询；不抓屏、不读取私人照片、不启动第三方程序。视觉、真实内容、跨屏拖动及传感器仍须另验。
