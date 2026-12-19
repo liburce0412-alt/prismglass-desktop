@@ -127,9 +127,13 @@ def run(browser, reference, width, height, dpr, text_scale):
     check("grid and label edits sent to settings, not catalog",
           [m["changes"] for m in events("settings")]==[{"gridColumns":5},{"showLabels":False}])
     page.locator("#settings-fields button").filter(has_text="整理应用与分类").click()
-    expect(page.locator("#apps-page")).to_be_visible()
-    check("catalog uses saved grid and labels", page.locator("#apps-page").evaluate(
-        "e=>e.classList.contains('apps-hide-labels') && getComputedStyle(e.querySelector('.apps-grid')).getPropertyValue('--apps-columns').trim()==='5'"))
+    apps_page = page.locator("#apps-page")
+    expect(apps_page).to_be_visible()
+    # configure() runs while the catalog is hidden. Its ResizeObserver
+    # publishes the configured column count once the visible grid is laid out.
+    expect(apps_page.locator(".apps-grid")).to_have_css("--apps-columns", "5")
+    expect(apps_page).to_have_class(re.compile(r"(?:^|\s)apps-hide-labels(?:\s|$)"))
+    checked.append("catalog uses saved grid and labels")
     cats = [{"id":"apps","name":"应用","order":0}, {"id":"docs","name":"文档","order":1}]
     def item(id_, name, kind, cat, order, path):
         return dict(id=id_, name=name, kind=kind, category=cat, order=order, path=path, exists=True)
