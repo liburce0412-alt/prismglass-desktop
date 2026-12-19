@@ -24,7 +24,11 @@ def resource(route):
         body = (WEB / name).read_text().replace('<link rel="stylesheet" href="workspace.css">', '').replace('</head>', '<link rel="stylesheet" href="desktop-shell.css"></head>')
     elif name == "workspace.js":
         body = "\n".join(f.read_text() for f in [SHELL / "desktop-shell.js", SHELL / "extension.js", WEB / name])
-    elif name == "desktop-shell.css":
+    elif name == "glass-editor.html":
+        body = (WEB / name).read_text().replace("</head>", '<link rel="stylesheet" href="desktop-editor.css"></head>')
+    elif name == "flight.svg":
+        body = (SHELL / name).read_bytes()
+    elif name in ("desktop-shell.css", "desktop-editor.css"):
         body = "\n".join(f.read_text() for f in [SHELL.parent / "material.css", SHELL / "desktop-controls.css", SHELL / name])
     elif name in ASSETS and (WEB / name).is_file():
         body = (WEB / name).read_bytes()
