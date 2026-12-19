@@ -149,6 +149,7 @@ pub struct WeatherTile {
     pub condition: String,
     pub status: &'static str,
     pub source: String,
+    pub sample_local: Option<String>,
     pub temperature: Option<f64>,
     pub high: Option<f64>,
     pub low: Option<f64>,
@@ -160,6 +161,15 @@ pub struct WeatherTile {
 }
 
 impl WeatherTile {
+    /// The same provider timestamp used by the forecast window, never the
+    /// current clock. A cache-only read retains the original time.
+    pub fn timed_status(&self) -> String {
+        self.sample_local.as_ref().map_or_else(
+            || self.status.to_owned(),
+            |value| format!("{} · 当地 {value}", self.status),
+        )
+    }
+
     pub(crate) fn freeze_if_expired(&mut self, now: u64) -> bool {
         if self.ready && self.expires_ms.is_some_and(|expiry| now >= expiry) {
             self.ready = false;
