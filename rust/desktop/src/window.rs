@@ -405,7 +405,7 @@ impl Preview {
                 Some(texture)
             }
             None => {
-                println!("Wallpaper ready: isolated reference");
+                println!("Wallpaper ready: {}", if self.fixture_wallpaper { "isolated reference" } else { "Windows desktop color" });
                 None
             }
         };
@@ -441,7 +441,7 @@ impl Preview {
         self.theme = theme;
         prismglass_display::chrome::set_dark(hwnd, theme == Theme::Astro);
         self.tools.preferences_theme(theme);
-        self.wallpaper = self.graphics.reference_wallpaper(theme)?;
+        self.wallpaper = self.graphics.initial_backdrop(theme, self.fixture_wallpaper)?;
         self.incoming_wallpaper = None;
         self.clean_wallpaper = None;
         self.present()?;
@@ -1014,7 +1014,7 @@ pub fn run(
     );
     let surface = graphics.compose(hwnd, width, height)?;
     let frame = graphics.target(width, height)?;
-    let wallpaper = graphics.reference_wallpaper(theme)?;
+    let wallpaper = graphics.initial_backdrop(theme, fixture_wallpaper)?;
     let monitor = display_key(hwnd)?;
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     let settings = load_settings(&data_root, &monitor);

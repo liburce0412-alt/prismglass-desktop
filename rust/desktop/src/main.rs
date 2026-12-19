@@ -2,6 +2,10 @@
 
 mod dock;
 mod startup;
+#[cfg(any(windows, test))]
+mod backdrop_policy;
+#[cfg(any(windows, test))]
+mod backdrop_refresh;
 
 #[cfg(windows)]
 mod addons;

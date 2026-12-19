@@ -669,6 +669,16 @@ impl Graphics {
         }
     }
 
+    /// Normal startup, timeout, failure and replay use a flat system color until
+    /// a per-monitor sample is ready. The synthetic scenery is opt-in QA data.
+    pub(crate) fn initial_backdrop(&self, theme: Theme, fixture: bool) -> Result<ID3D11ShaderResourceView> {
+        if fixture {
+            self.reference_wallpaper(theme)
+        } else {
+            Ok(self.upload_wallpaper(crate::wallpaper::neutral())?.view)
+        }
+    }
+
     pub fn reference_wallpaper(&self, theme: Theme) -> Result<ID3D11ShaderResourceView> {
         let reference = self.target(1280, 720)?;
         self.paint_reference(&reference, theme);
@@ -1901,6 +1911,36 @@ mod adapter_tests {
         assert!(matches!(graphics.backend, "D3D11 hardware" | "D3D11 WARP"));
         let target = graphics.target(4, 4)?;
         assert_eq!((target.width, target.height), (4, 4));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod initial_backdrop_tests {
+    use super::*;
+
+    #[test]
+    fn native_startup_and_theme_replay_cannot_draw_fixture_scenery_by_default() -> Result<()> {
+        let _apartment = Apartment::new()?;
+        let gpu = Graphics::new()?;
+        for theme in [Theme::Sky, Theme::Astro] {
+            let view = gpu.initial_backdrop(theme, false)?;
+            let resource = unsafe { view.GetResource()? };
+            let texture = resource.cast::<ID3D11Texture2D>()?;
+            let mut description = D3D11_TEXTURE2D_DESC::default();
+            unsafe { texture.GetDesc(&mut description) };
+            assert_eq!((description.Width, description.Height), (1, 1));
+            // Read back only our generated 1x1 texture, never a screen or window.
+            let target = gpu.target(1, 1)?;
+            unsafe { gpu.context.CopySubresourceRegion(&target.texture, 0, 0, 0, 0, &resource, 0, None) };
+            let mut bytes = Vec::new();
+            gpu.read_pixels(&target, &gpu.capture_buffer(&target)?, &mut bytes)?;
+            assert_eq!(bytes, crate::wallpaper::neutral().pixels);
+            let fixture = unsafe { gpu.initial_backdrop(theme, true)?.GetResource()? }
+                .cast::<ID3D11Texture2D>()?;
+            unsafe { fixture.GetDesc(&mut description) };
+            assert!(description.Width > 1 && description.Height > 1);
+        }
         Ok(())
     }
 }

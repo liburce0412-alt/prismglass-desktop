@@ -488,6 +488,7 @@ fn scoped_wallpaper_source(area: RECT, internal_only: bool) -> Option<WallpaperS
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct WallpaperIdentity {
+    allow_capture: bool,
     source: WallpaperSource,
     selection: Option<String>,
 }
@@ -556,9 +557,20 @@ fn lively_selection(area: RECT) -> Option<String> {
 pub(crate) fn wallpaper_snapshot_identity(
     area: RECT,
     internal_only: bool,
+    allow_capture: bool,
 ) -> Option<WallpaperIdentity> {
-    let source = scoped_wallpaper_source(area, internal_only)?;
+    let mut source = scoped_wallpaper_source(area, internal_only)?;
+    let player = source.player;
+    let [width, height] = size_of_rect(player.bounds);
+    let method = crate::backdrop_policy::snapshot_method(
+        allow_capture,
+        !source.print_player,
+        player.printable && recognized_size(width, height)
+            && wallpaper_scope(player.bounds, player.bounds, area, internal_only),
+    )?;
+    source.print_player = method == crate::backdrop_policy::SnapshotMethod::PlayerBitmap;
     Some(WallpaperIdentity {
+        allow_capture,
         source,
         selection: lively_selection(area),
     })
@@ -1011,6 +1023,13 @@ pub struct WallpaperSnapshot {
 }
 
 impl WallpaperSnapshot {
+    pub(crate) fn source_label(&self) -> &'static str {
+        match &self.work {
+            SnapshotWork::Player(_) => "verified player bitmap",
+            SnapshotWork::Shell { .. } => "opt-in clean wallpaper window",
+        }
+    }
+
     pub fn start(
         graphics: &Graphics,
         identity: &WallpaperIdentity,
@@ -1018,7 +1037,7 @@ impl WallpaperSnapshot {
         internal_only: bool,
         now: Instant,
     ) -> Result<Option<Self>> {
-        if wallpaper_snapshot_identity(area, internal_only).as_ref() != Some(identity) {
+        if wallpaper_snapshot_identity(area, internal_only, identity.allow_capture).as_ref() != Some(identity) {
             return Ok(None);
         }
         let source = identity.source;
@@ -1089,7 +1108,7 @@ impl WallpaperSnapshot {
         };
         // Revalidate the shell children when committing the frame. A clean WorkerW can
         // acquire desktop icons or another wallpaper player during capture.
-        if wallpaper_snapshot_identity(self.area, self.internal_only).as_ref()
+        if wallpaper_snapshot_identity(self.area, self.internal_only, self.identity.allow_capture).as_ref()
             != Some(&self.identity)
         {
             return Err("动态壁纸来源已变化".into());
@@ -1302,6 +1321,7 @@ impl LiveBackdrop {
 
 #[cfg(test)]
 mod tests {
+
     use std::{
         fs,
         path::Path,
@@ -1443,7 +1463,7 @@ mod tests {
     fn physical_wallpaper_snapshot_returns_selected_monitor_pixels() -> Result<()> {
         let _ = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let area = internal_monitor()?;
-        let identity = wallpaper_snapshot_identity(area, true)
+        let identity = wallpaper_snapshot_identity(area, true, true)
             .ok_or("No isolated wallpaper player on the built-in monitor")?;
         let graphics = Graphics::for_display(Graphics::preferred_display_adapter(true))?;
         let now = Instant::now();
