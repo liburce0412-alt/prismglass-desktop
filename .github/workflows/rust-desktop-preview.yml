@@ -38,8 +38,10 @@ jobs:
           python -B rust/desktop/tests/test_ocr_cancel.py
           python -B rust/desktop/tests/test_update_consent.py
           python -B rust/desktop/tests/test_sidebar_tasks.py
+          python -B rust/desktop/tests/test_personal_rail.py
           python -B rust/desktop/tests/test_offline_monitors.py
           python -B rust/desktop/tests/test_settings_revision.py
+          python -B rust/desktop/tests/test_companion_catalog.py
           python -B rust/desktop/tests/test_sidebar_calendar.py
           python -B rust/desktop/tests/test_weather_sidebar.py
           python -B rust/desktop/tests/test_material_pixels.py
@@ -108,6 +110,10 @@ jobs:
             @('prismglass-desktop','--bin','prismglass-desktop','island::tests::imported_lrc_keeps_ordered_timestamps_and_ignores_metadata'),
             @('prismglass-desktop','--bin','prismglass-desktop','island::tests::timing_offsets_and_blank_lrc_cues_match_the_desktop_dock'),
             @('prismglass-desktop','--bin','prismglass-desktop','graphics::initial_backdrop_tests::native_startup_and_theme_replay_cannot_draw_fixture_scenery_by_default'),
+            @('prismglass-desktop','--bin','prismglass-desktop','graphics::initial_backdrop_tests::generated_monitor_sources_keep_negative_origin_crop_and_never_mix_colors'),
+            @('prismglass-desktop','--bin','prismglass-desktop','window::verification_tests::normal_preview_excludes_menu_replay_but_owned_fixture_hitmap_includes_it'),
+            @('prismglass-desktop','--bin','prismglass-desktop','app_center::library::tests::catalog_scans_only_injected_sources_and_repairs_without_losing_other_records'),
+            @('prismglass-desktop','--bin','prismglass-desktop','catalog_store::tests::independent_process_rejects_busy_store_then_retries_after_handle_close'),
             @('prismglass-shelf','--lib','','win::capture_tests::real_shelf_clears_marked_window_in_both_open_orders_and_after_it_hides'),
             @('prismglass-launch','--lib','','tests::desktop_update_check_stays_metadata_only_until_explicit_opt_in'),
             @('prismglass-launch','--lib','','windows::revoking_desktop_updates_stops_an_inflight_synthetic_payload'),
@@ -119,6 +125,9 @@ jobs:
             @('prismglass-desktop','--bin','prismglass-desktop','host::sidebars::web::tests::calendar_uses_the_programmatic_left_sidebar_page_only'),
             @('prismglass-desktop','--bin','prismglass-desktop','host::sidebars::commands::tests::task_row_actions_require_generation_and_the_rendered_row'),
             @('prismglass-widgets','--lib','','native::native_tests::isolated_sidebar_updates_share_personal_data_without_overwriting_a_draft'),
+            @('prismglass-widgets','--lib','','native::native_tests::silent_hourglass_pauses_resumes_and_expires_while_hidden'),
+            @('prismglass-widgets','--lib','','native::platform::photo_picker_tests::explorer_photo_result_preserves_unicode_multi_paths_and_rejects_invalid_leaves'),
+            @('prismglass-widgets','--lib','','native::native_tests::managed_photo_selection_is_atomic_restarts_and_replaces_only_one_slot'),
             @('prismglass-widgets','--lib','','native::native_tests::workbench_settings_compare_on_widget_owner_then_allow_reviewed_retry'),
             @('prismglass-widgets','--lib','','native::native_tests::restored_static_widget_has_a_frame_and_repeated_sync_leaves_settings_at_rest')
           )
@@ -137,6 +146,7 @@ jobs:
               if ($discovered[$key] -cnotcontains "${name}: test") { throw "Expected exact native test not present: $name" }
               $flags = @('--exact')
               if ($name -ceq 'native::native_tests::all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads') { $flags += '--nocapture' }
+              if ($name -ceq 'native::native_tests::managed_photo_selection_is_atomic_restarts_and_replaces_only_one_slot') { $flags += '--ignored' }
               cargo $tc test --locked -p $pkg @sel -- $name @flags
               if ($LASTEXITCODE -ne 0) { throw "Native test returned $LASTEXITCODE" }
             } catch {
@@ -222,7 +232,17 @@ jobs:
           $export = Join-Path $out 'export'
           $candidate = Get-Content -LiteralPath "$export/candidate.json" -Raw | ConvertFrom-Json
           $id = $candidate.release
-          $setup = Join-Path $export $candidate.setup
+          # Test-ProductInstallers checks the prepared manifest beside Setup.
+          # The export folder does not contain that package-side manifest.
+          $packageName = "{0}-{1}" -f $id.version,$id.build
+          $package = Join-Path $out "prismglass-desktop/$packageName"
+          $expectedSetup = "prismglass-desktop-$packageName-setup.exe"
+          if ($candidate.setup -cne $expectedSetup) { throw 'Mismatched prepared installer filename' }
+          $setup = Join-Path $package $expectedSetup
+          if (!(Test-Path -LiteralPath (Join-Path $package 'manifest.json') -PathType Leaf) -or
+              (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -cne $candidate.setupSha256) {
+            throw 'Prepared installer requires its adjacent manifest and must match exported bytes'
+          }
           $logs = Join-Path $out 'same-version-repair'
           ./rust/validation/Test-ProductInstallers.ps1 -Product Desktop -DesktopSetup $setup -ScratchParent $env:RUNNER_TEMP -EvidenceDirectory $logs -InstallerIdentityOnly -SameVersionRepair
           $record = Join-Path $logs 'installed-desktop.json'
