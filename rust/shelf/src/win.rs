@@ -93,27 +93,32 @@ const SHELF_BUTTON: i32 = 96;
 const SHELF_STEP: i32 = SHELF_BUTTON + 5;
 const DISABLE_EXTRA: i32 = 24;
 
-/// Move the visible shelf out of the proposed top surface region before it expands.
+/// Compatibility helper for a surface that will resize in its current position.
 pub fn reserve_top_surface(window: HWND, relative_bottom: i32) -> io::Result<()> {
+    let mut proposed = RECT::default();
+    unsafe { GetWindowRect(window, &mut proposed) }.map_err(other)?;
+    proposed.bottom = proposed.top.saturating_add(relative_bottom);
+    reserve_top_surface_at(window, proposed)
+}
+
+/// Reserve the future *visible* footprint, not the old HWND's transparent backing
+/// rectangle. This works for moving a saved or dragged island as well as expanding it.
+pub fn reserve_top_surface_at(window: HWND, mut proposed: RECT) -> io::Result<()> {
     let shelf = HWND(ACTIVE_SHELF.load(Ordering::Acquire) as _);
     if shelf.is_invalid() || !unsafe { IsWindowVisible(shelf) }.as_bool() {
         return Ok(());
     }
     let mut pid = 0;
-    let mut proposed = RECT::default();
     let mut current = RECT::default();
     unsafe { GetWindowThreadProcessId(shelf, Some(&mut pid)) };
-    if pid != std::process::id()
-        || unsafe { GetWindowRect(window, &mut proposed) }.is_err()
-        || unsafe { GetWindowRect(shelf, &mut current) }.is_err()
-    {
+    if pid != std::process::id() {
         return Ok(());
     }
-    proposed.bottom = proposed.top.saturating_add(relative_bottom);
-    let target = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONULL) };
-    let gap = dpi_scale(shelf, 8);
-    proposed.bottom = proposed.bottom.saturating_add(gap);
-    if target != unsafe { MonitorFromWindow(shelf, MONITOR_DEFAULTTONULL) }
+    unsafe { GetWindowRect(shelf, &mut current) }.map_err(other)?;
+    let occupied = proposed.bottom;
+    let target = unsafe { MonitorFromRect(&proposed, MONITOR_DEFAULTTONULL) };
+    proposed.bottom = occupied.saturating_add(dpi_scale(shelf, 8));
+    if target.is_invalid() || target != unsafe { MonitorFromWindow(shelf, MONITOR_DEFAULTTONULL) }
         || !intersects(proposed, current)
     {
         return Ok(());
@@ -124,7 +129,7 @@ pub fn reserve_top_surface(window: HWND, relative_bottom: i32) -> io::Result<()>
             shelf,
             WM_RESERVE_TOP,
             WPARAM(window.0 as usize),
-            LPARAM(relative_bottom as isize),
+            LPARAM(occupied as isize),
             SMTO_ABORTIFHUNG | SMTO_BLOCK,
             50,
             Some(&mut accepted),
@@ -1877,7 +1882,7 @@ impl Ui {
         shelf_top(area, occupied, gap)
     }
 
-    fn reserve_top(&self, hwnd: HWND, source: HWND, bottom: i32) -> bool {
+    fn reserve_top(&self, hwnd: HWND, source: HWND, occupied: i32) -> bool {
         let Some(area) = self.shelf_area.get() else {
             return true;
         };
@@ -1885,18 +1890,19 @@ impl Ui {
             return true;
         }
         let mut pid = 0;
-        let mut source_bounds = RECT::default();
         unsafe { GetWindowThreadProcessId(source, Some(&mut pid)) };
         if pid != std::process::id()
             || unsafe { GetPropW(source, TOP_SURFACE) }.is_invalid()
-            || unsafe { GetWindowRect(source, &mut source_bounds) }.is_err()
         {
             return false;
         }
-        if !intersects(area, source_bounds) {
+        // The old region need not overlap the shelf: an island may be dragged
+        // into its territory. The sender already checked the future rectangle.
+        if occupied <= area.top || unsafe { MonitorFromWindow(source, MONITOR_DEFAULTTONULL) }
+            != unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) }
+        {
             return true;
         }
-        let occupied = source_bounds.top.saturating_add(bottom);
         let top = shelf_top(area, occupied, self.scale(hwnd)(8));
         let mut current = RECT::default();
         if unsafe { GetWindowRect(hwnd, &mut current) }.is_err() {
