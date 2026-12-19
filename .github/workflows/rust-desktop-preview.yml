@@ -35,6 +35,7 @@ jobs:
           python -B rust/desktop/tests/test_workspace_matrix.py
           python -B rust/desktop/tests/test_workspace_matrix.py --reference
           python -B rust/desktop/tests/test_bookmark_edit.py
+          python -B rust/desktop/tests/test_sidebar_tasks.py
           python -B rust/desktop/tests/test_sidebar_calendar.py
           python -B rust/desktop/tests/test_material_pixels.py
           python -B rust/desktop/tests/test_editor_pause.py
@@ -93,6 +94,7 @@ jobs:
             @('prismglass-widgets','--lib','','native::native_tests::all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads'),
             @('prismglass-widgets','--lib','','native::native_tests::year_dots_reports_calendar_and_its_physical_center_to_the_sidebar_owner'),
             @('prismglass-desktop','--bin','prismglass-desktop','host::sidebars::web::tests::calendar_uses_the_programmatic_left_sidebar_page_only'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::sidebars::commands::tests::task_row_actions_require_generation_and_the_rendered_row'),
             @('prismglass-widgets','--lib','','native::native_tests::isolated_sidebar_updates_share_personal_data_without_overwriting_a_draft'),
             @('prismglass-widgets','--lib','','native::native_tests::restored_static_widget_has_a_frame_and_repeated_sync_leaves_settings_at_rest')
           )
@@ -143,6 +145,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'Disposable GitHub-hosted Windows runner required' }
+          ./rust/validation/Test-InstallerShortcut.ps1
           $out = Join-Path $env:RUNNER_TEMP 'rust-desktop-candidate'
           $export = Join-Path $out 'export'
           $id = (Get-Content -LiteralPath "$export/candidate.json" -Raw | ConvertFrom-Json).release
