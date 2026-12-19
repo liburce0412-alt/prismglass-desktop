@@ -160,7 +160,17 @@ export default async function inspect({api,call,check,patch,saved,click}) {
   await native('up');
   await delay(220);
   assert.equal((await native()).visible,1);
-  await check('Three 14 DIP lamps at 23 DIP spacing, group hover, single press, release outside cancelled',{resting,hot,held});
+  await hover(red);
+  await native('down');
+  await native('drag',await point('.welcome-wish'));
+  await native('drag',await point(red));
+  await delay(180);
+  const reentered=await style();
+  assert.equal(reentered[0].scale,1);
+  await native('up');
+  await delay(220);
+  assert.equal((await native()).visible,1,'returning to close after a drag-out must not close');
+  await check('Three 14 DIP lamps at 23 DIP spacing, group hover, single press, drag-out stays cancelled even after re-entry',{resting,hot,held,reentered});
   await native('blur');
   await wait(()=>evaluate('document.body.classList.contains("inactive")'),'unfocused gray lamps',3000);
   await hover(yellow);
