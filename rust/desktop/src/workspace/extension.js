@@ -6,10 +6,10 @@ window.PrismDesktop = {
   geometry: () => {
     const dpr=devicePixelRatio, width=Math.round(innerWidth*dpr), height=Math.round(innerHeight*dpr);
     // The host clips the window. Cover every pixel even when maximized. Account for
-    // the shader's two-pixel inset and antialiasing at the 45° corner tangent.
+    // the shader's two-DIP inset and a physical antialiasing margin.
     const radius = document.body?.classList.contains('maximized') ? 0 : 20*dpr;
-    const bleed = Math.ceil(2.8+radius*(1-Math.SQRT1_2));
-    return {width,height,cards:[{name:'Workspace', x:-bleed,y:-bleed,w:width+bleed*2,h:height+bleed*2,
+    const bleed = Math.ceil(2*dpr+.8+radius*(1-Math.SQRT1_2));
+    return {width,height,materialScale:dpr,cards:[{name:'Workspace', x:-bleed,y:-bleed,w:width+bleed*2,h:height+bleed*2,
       r:radius,fixedShape:true,rimStrength:.55,adaptiveInk:true}]};
   },
   configure(pages, search) {
