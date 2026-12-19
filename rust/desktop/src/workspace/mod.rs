@@ -12,7 +12,7 @@ pub(super) use lyric_palette::Palette;
 mod live;
 
 use super::{Host, Screen, Verification, on_input_desktop, size};
-use crate::{Result, desktop::Action, startup::Theme};
+use crate::{Result, startup::Theme};
 use browser::Browser;
 pub(super) use browser::MESSAGE;
 use serde_json::{Value, json};
@@ -45,7 +45,7 @@ pub(super) struct Workspace {
     wallpaper_source: Option<(RECT, u64)>,
     live: live::Backdrop,
     updated: Instant,
-    last_snapshot: Value,
+    settings_revision: crate::settings_revision::Revision,
     catalog: catalog::Catalog,
     weather: settings::Search,
     recognition: system::Recognition,
@@ -157,7 +157,7 @@ impl Workspace {
             wallpaper_source: None,
             live: Default::default(),
             updated: Instant::now(),
-            last_snapshot: Value::Null,
+            settings_revision: crate::settings_revision::Revision::default(),
             catalog: catalog::Catalog::new(&host.data_root)?,
             weather: Default::default(),
             recognition: Default::default(),
@@ -553,12 +553,7 @@ impl Workspace {
                 }
             }
             "apps" => self.app_action(host, index, msg)?,
-            "settings" => {
-                self.apply(host, index, &msg["changes"])?;
-                self.snapshot(host, index, true)?;
-                self.browser
-                    .send(json!({"type":"saved","scope":"settings","message":"已保存"}))?;
-            }
+            "settings" => self.apply_from_workbench(host, index, msg)?,
             "photos" => self.photos(host, index, msg)?,
             "weather-search" | "weather-search-others" => self.weather.start(msg)?,
             "weather-cancel" | "weather-cancel-others" => self.weather.cancel(),

@@ -34,13 +34,8 @@ use windows::{
     core::{GUID, Interface},
 };
 
-const KEY_A: i32 = 0x1850;
-const KEY_B: i32 = 0x1851;
+pub(crate) use crate::launcher_hotkey::is_launcher_hotkey;
 const START_LINK: &str = "PrismGlass 美化桌面.lnk";
-
-pub(crate) fn is_launcher_hotkey(id: usize) -> bool {
-    [KEY_A as usize, KEY_B as usize].contains(&id)
-}
 
 fn shortcut(value: &str) -> Result<(HOT_KEY_MODIFIERS, u32)> {
     let mut parts = value.split('+');
@@ -79,58 +74,28 @@ fn shortcut(value: &str) -> Result<(HOT_KEY_MODIFIERS, u32)> {
     Ok((modifiers, vk))
 }
 
-#[derive(Default)]
-pub(crate) struct Hotkey {
-    pub current: String,
-    pub error: String,
-    active: Option<(HWND, i32)>,
-}
+pub(crate) type Hotkey = crate::launcher_hotkey::Binding<WindowsHotkey>;
 
-impl Hotkey {
-    pub(super) fn bind(&mut self, owner: HWND, value: &str) -> Result<()> {
-        if self.current == value && self.active.is_some() {
-            self.error.clear();
-            return Ok(());
-        }
-        let next = if !value.is_empty() {
-            let (modifiers, key) = shortcut(value)?;
-            let id = if self.active.is_some_and(|(_, id)| id == KEY_A) {
-                KEY_B
-            } else {
-                KEY_A
-            };
-            if unsafe { RegisterHotKey(Some(owner), id, modifiers, key) }.is_err() {
-                self.error = format!("{value} 已被占用，请换一个组合键");
-                return Err(self.error.clone().into());
-            }
-            Some((owner, id))
-        } else {
-            None
-        };
-        // Keep the previous binding alive until registration of its replacement succeeds.
-        if let Some((window, id)) = self.active {
-            if let Err(error) = unsafe { UnregisterHotKey(Some(window), id) } {
-                if let Some((owner, key)) = next {
-                    let _ = unsafe { UnregisterHotKey(Some(owner), key) };
-                }
-                return Err(error.into());
-            }
-        }
-        self.active = next;
-        self.current = value.to_owned();
-        self.error.clear();
+#[derive(Default)]
+pub(crate) struct WindowsHotkey;
+
+impl crate::launcher_hotkey::Registry for WindowsHotkey {
+    type Owner = HWND;
+    type Chord = (HOT_KEY_MODIFIERS, u32);
+
+    fn parse(value: &str) -> Result<Self::Chord> {
+        shortcut(value)
+    }
+
+    fn register(&mut self, owner: HWND, id: i32, (modifiers, key): Self::Chord) -> bool {
+        unsafe { RegisterHotKey(Some(owner), id, modifiers, key) }.is_ok()
+    }
+
+    fn unregister(&mut self, owner: HWND, id: i32) -> Result<()> {
+        unsafe { UnregisterHotKey(Some(owner), id) }?;
         Ok(())
     }
 }
-
-impl Drop for Hotkey {
-    fn drop(&mut self) {
-        if let Some((owner, id)) = self.active.take() {
-            let _ = unsafe { UnregisterHotKey(Some(owner), id) };
-        }
-    }
-}
-
 impl Host<'_> {
     pub(in crate::host) fn register_launcher_hotkey(&mut self) {
         let key = self.appearance.data["hotkey"]
@@ -190,7 +155,12 @@ fn startup_disabled() -> bool {
         && matches!(value[0], 3 | 7)
 }
 
-fn startup_link(launcher: &Path, path: &Path, enabled: Option<bool>) -> Result<Value> {
+fn startup_link(
+    launcher: &Path,
+    path: &Path,
+    enabled: Option<bool>,
+    system_disabled: impl FnOnce() -> bool,
+) -> Result<Value> {
     let existing = path.try_exists()?;
     if existing {
         let (current, args) =
@@ -224,7 +194,7 @@ fn startup_link(launcher: &Path, path: &Path, enabled: Option<bool>) -> Result<V
         _ => {}
     }
     let registered = path.try_exists()?;
-    let disabled = registered && startup_disabled();
+    let disabled = registered && system_disabled();
     Ok(
         json!({"enabled":registered&&!disabled,"registered":registered,"systemDisabled":disabled,"error":""}),
     )
@@ -237,6 +207,7 @@ fn startup(enabled: Option<bool>) -> Value {
             &launcher,
             &folder(&FOLDERID_Startup)?.join(START_LINK),
             enabled,
+            startup_disabled,
         )
     })();
     result.unwrap_or_else(
@@ -584,11 +555,28 @@ mod tests {
         let _apartment = crate::app_center::library::Apartment::enter();
         let path = temp.path().join(START_LINK);
         let exe = std::env::current_exe()?;
-        assert_eq!(startup_link(&exe, &path, Some(true))?["registered"], true);
-        assert!(startup_link(&temp.path().join("another.exe"), &path, Some(false)).is_err());
-        assert!(path.is_file());
-        assert_eq!(startup_link(&exe, &path, Some(false))?["registered"], false);
+        let enabled = startup_link(&exe, &path, Some(true), || false)?;
+        assert_eq!(enabled["registered"], true);
+        assert_eq!(enabled["enabled"], true);
+        let initial = fs::read(&path)?;
+        let blocked = startup_link(&exe, &path, None, || true)?;
+        assert_eq!(blocked["registered"], true);
+        assert_eq!(blocked["enabled"], false);
+        assert_eq!(blocked["systemDisabled"], true);
+        assert!(
+            startup_link(&temp.path().join("another.exe"), &path, Some(false), || {
+                false
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(&path)?, initial);
+        let removed = startup_link(&exe, &path, Some(false), || panic!("no registered link"))?;
+        assert_eq!(removed["registered"], false);
         assert!(!path.exists());
+        fs::write(&path, b"unrelated non-shortcut fixture")?;
+        assert!(startup_link(&exe, &path, Some(true), || false).is_err());
+        assert!(startup_link(&exe, &path, Some(false), || false).is_err());
+        assert_eq!(fs::read(&path)?, b"unrelated non-shortcut fixture");
         Ok(())
     }
 }
