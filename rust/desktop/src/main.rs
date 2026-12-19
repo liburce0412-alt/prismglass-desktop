@@ -11,9 +11,13 @@ mod appearance_file;
 #[cfg(any(windows, test))]
 mod settings_file;
 #[cfg(any(windows, test))]
+mod settings_revision;
+#[cfg(any(windows, test))]
 mod monitor_preferences;
 #[cfg(any(windows, test))]
 mod recognition_job;
+#[cfg(any(windows, test))]
+mod launcher_hotkey;
 
 #[cfg(windows)]
 mod addons;

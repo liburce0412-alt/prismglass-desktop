@@ -391,7 +391,11 @@ impl Stage {
             self.transition = None;
         }
         self.groups.retain(|_, group| {
-            group.members.retain(|key| !detached.contains(key));
+            crate::stage_policy::detach_members(
+                &mut group.members,
+                &detached,
+                &mut group.standalone,
+            );
             !group.members.is_empty()
         });
         self.active.retain(|_, group| self.groups.contains_key(group));
@@ -540,6 +544,20 @@ impl Stage {
         Ok(())
     }
 
+    fn plan_layout(
+        &self,
+        group: u32,
+        work: RECT,
+        members: &[HWND],
+    ) -> std::result::Result<Vec<RECT>, &'static str> {
+        if self.groups[&group].standalone && let [member] = members {
+            let saved = self.windows[&(member.0 as isize)].placement;
+            layout::arrange_from(work, members, self.options, Some(saved))
+        } else {
+            layout::arrange(work, members, self.options)
+        }
+    }
+
     pub fn activate(&mut self, group: u32, work: RECT, reduced: bool) -> Result<()> {
         let requested = self
             .groups
@@ -576,11 +594,7 @@ impl Stage {
             .iter()
             .map(|key| self.windows[key].hwnd)
             .collect::<Vec<_>>();
-        let layout = if self.groups[&group].standalone {
-            layout::arrange_from(work, &members, self.options, Some(self.windows[&eligible[0]].placement))
-        } else {
-            layout::arrange(work, &members, self.options)
-        };
+        let layout = self.plan_layout(group, work, &members);
         self.layout_notice = layout.as_ref().err().copied().unwrap_or("");
         let mut failed = requested.saturating_sub(eligible.len());
         let mut motions = Vec::with_capacity(eligible.len());
@@ -1278,6 +1292,87 @@ mod singleton_tests {
         }
         stage.close();
         assert_eq!(stage.groups(work).count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn split_plans_original_bounds_for_both_windows_and_prunes_closed_groups() -> Result<()> {
+        let _desktop = crate::addons::IsolatedDesktop::open()?;
+        struct Owned(HWND);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                unsafe { let _ = DestroyWindow(self.0); }
+            }
+        }
+        let make = |x, y, width, height| -> Result<Owned> {
+            // No system input, shell enumeration or thumbnail. The unselected
+            // spare is an actual independent window, not a fabricated handle.
+            Ok(Owned(unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0), w!("Static"), w!("Stage split bounds fixture"),
+                    WS_OVERLAPPEDWINDOW & !WS_THICKFRAME,
+                    x, y, width, height, None, None, None, None,
+                )?
+            }))
+        };
+        let a = make(100, 100, 220, 150)?;
+        let b = make(150, 130, 245, 165)?;
+        let c = make(180, 175, 245, 170)?;
+        let work = RECT { left: 40, top: 40, right: 820, bottom: 600 };
+        let (a0, b0, c0) = (window_rect(a.0)?, window_rect(b.0)?, window_rect(c.0)?);
+        let mut stage = Stage::default();
+        let pair = stage.merge(&[a.0, b.0])?;
+        stage.enroll_singleton(c.0, work)?;
+        let spare = stage.group_of(c.0).ok_or("spare not enrolled")?;
+
+        // Stand in only for the previous tiling, using these owned HWNDs.
+        // The assertions call the actual layout code used by Stage::activate.
+        for (hwnd, x) in [(a.0, 55), (b.0, 417)] {
+            unsafe {
+                SetWindowPos(hwnd, None, x, 52, 344, 280, SWP_NOACTIVATE | SWP_NOZORDER)?;
+            }
+        }
+        let tiled = [window_rect(a.0)?, window_rect(b.0)?];
+        assert!(!close_rect(tiled[0], a0) && !close_rect(tiled[1], b0));
+        let (detached, selected) = stage.split_into_singletons(&[b.0], work)?;
+        assert_eq!(selected, b.0);
+        assert_eq!(stage.group_of(a.0), Some(pair));
+        assert_eq!(stage.group_of(c.0), Some(spare));
+        for (group, hwnd, original, tile) in [
+            (pair, a.0, a0, tiled[0]),
+            (detached, b.0, b0, tiled[1]),
+        ] {
+            let layout = stage.plan_layout(group, work, &stage.members(group))?;
+            assert_eq!(layout.len(), 1);
+            assert!(close_rect(layout[0], original), "split kept tiled bounds: {:?} != {:?}", layout[0], original);
+            assert!(!close_rect(layout[0], tile));
+            assert!(close_rect(window_rect(hwnd)?, tile), "planning moved the HWND");
+        }
+        assert_eq!(window_rect(c.0)?, c0);
+        assert!(!stage.groups[&spare].standalone);
+
+        // Closing either side must purge only its group. With only the spare
+        // left and 'remember' selected, actual activation needs no placement
+        // change, no background minimization and no recovery subprocess.
+        drop(a);
+        stage.refresh_membership();
+        assert_eq!(stage.groups(work).count(), 2);
+        assert!(!stage.groups.contains_key(&pair));
+        assert_eq!(stage.group_of(b.0), Some(detached));
+        drop(b);
+        stage.refresh_membership();
+        assert_eq!(stage.groups(work).collect::<Vec<_>>(), vec![(spare, 1)]);
+        stage.options = Options::read(&serde_json::json!({"stageSingleSize":"remember"}));
+        stage.activate(spare, work, true)?;
+        assert_eq!(stage.active_on(work), Some(spare));
+        assert!(stage.windows[&(c.0.0 as isize)].applied.is_none());
+        assert_eq!(window_rect(c.0)?, c0);
+        stage.close();
+        assert!(stage.active_on(work).is_none());
+        assert_eq!(stage.groups(work).count(), 0);
+        stage.enroll_singleton(c.0, work)?;
+        assert_eq!(stage.groups(work).count(), 1);
+        assert!(stage.active_on(work).is_none());
         Ok(())
     }
 }

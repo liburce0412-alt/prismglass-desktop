@@ -3,7 +3,7 @@
 use serde_json::Value;
 use std::io::{self, Read, Write};
 
-const LIMIT: usize = 1_048_576;
+pub(super) const LIMIT: usize = 1_048_576;
 
 fn too_large() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "桌面外观设置文件超过 1 MiB")

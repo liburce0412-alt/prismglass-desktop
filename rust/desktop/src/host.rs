@@ -1028,6 +1028,12 @@ impl DockMediaText {
     }
 }
 
+enum DockSave<'a> {
+    Keep,
+    Write,
+    Guarded(&'a mut crate::settings_file::FileEdit),
+}
+
 struct Screen {
     display: Display,
     top_position: sidebars::Placement,
@@ -4242,6 +4248,10 @@ impl Host<'_> {
     }
 
     fn update_dock(&mut self, index: usize, settings: DockSettings) -> Result<()> {
+        self.update_dock_with(index, settings, DockSave::Write)
+    }
+
+    fn update_dock_with(&mut self, index: usize, settings: DockSettings, save: DockSave<'_>) -> Result<()> {
         let screen = &self.screens[index];
         if self.screens[index].cover.is_some() {
             return Ok(());
@@ -4255,7 +4265,7 @@ impl Host<'_> {
             screen.view.foreground(),
             self.recycle_has_items,
         );
-        self.replace_dock(index, settings, view, true)
+        self.replace_dock(index, settings, view, save)
     }
 
     fn refresh_dock_apps(&mut self, now: Instant, foreground: HWND) -> Result<()> {
@@ -4316,7 +4326,7 @@ impl Host<'_> {
                     continue;
                 }
                 let settings = screen.settings.clone();
-                self.replace_dock(index, settings, view, false)?;
+                self.replace_dock(index, settings, view, DockSave::Keep)?;
             } else {
                 let changed = !screen.view.same_entries(&view);
                 view.reposition(screen.pointer, screen.wave, None);
@@ -4336,7 +4346,7 @@ impl Host<'_> {
         index: usize,
         settings: DockSettings,
         view: DesktopFrame,
-        save: bool,
+        save: DockSave<'_>,
     ) -> Result<()> {
         let screen = &self.screens[index];
         let bounds = pixels(view.layout.as_ref().ok_or("当前工作区无法停靠")?.window);
@@ -4346,10 +4356,13 @@ impl Host<'_> {
             self.graphics.draw_dock_layer(&layer.frame, &glass, &view)?;
             self.graphics.flip(&layer.surface, &layer.frame, 0)?;
         }
-        if save {
-            settings.save(&self.data_root, &screen.display.id)?;
+        let new_setting = !matches!(save, DockSave::Keep);
+        match save {
+            DockSave::Keep => {}
+            DockSave::Write => settings.save(&self.data_root, &screen.display.id)?,
+            DockSave::Guarded(file) => file.save()?,
         }
-        let visible = settings.enabled && (save || screen.dock_visible);
+        let visible = settings.enabled && (new_setting || screen.dock_visible);
         if visible && !screen.media_in_dock() {
             layer.show()?;
         }
@@ -4511,29 +4524,7 @@ impl Host<'_> {
                 } else {
                     Theme::Sky
                 };
-                let backdrop = self.graphics.initial_backdrop(theme, self.fixture_wallpaper)?;
-                self.appearance.set_theme(theme, &self.data_root)?;
-                self.theme = theme;
-                dock_settings_ui::set_theme(theme);
-                self.backdrop = backdrop;
-                let visual = self.island.visual(Instant::now());
-                for screen in &mut self.screens {
-                    screen.tip.take();
-                    screen.glass_reference = self.backdrop.clone();
-                    for rail in &mut screen.rails {
-                        rail.dirty = true;
-                    }
-                    screen.draw_dock(&self.graphics, self.theme, true)?;
-                    if screen.settings.top_bar {
-                        screen.draw_top_bar(&self.graphics, self.theme, &visual, 0, true)?;
-                    }
-                }
-                self.tools
-                    .sync_widgets(&self.data_root, self.theme, self.reduced)?;
-                self.tools.preferences_theme(self.theme);
-                self.hero_next = Instant::now();
-                self.refresh_settings_glass(self.hero_next)?;
-                Ok(())
+                self.apply_theme(theme, true)
             }
             _ => {
                 let targets = self.dock_targets(index, action);
@@ -4545,6 +4536,32 @@ impl Host<'_> {
                 }
             }
         }
+    }
+
+    fn apply_theme(&mut self, theme: Theme, persist: bool) -> Result<()> {
+        let backdrop = self.graphics.initial_backdrop(theme, self.fixture_wallpaper)?;
+        if persist {
+            self.appearance.set_theme(theme, &self.data_root)?;
+        }
+        self.theme = theme;
+        dock_settings_ui::set_theme(theme);
+        self.backdrop = backdrop;
+        let visual = self.island.visual(Instant::now());
+        for screen in &mut self.screens {
+            screen.tip.take();
+            screen.glass_reference = self.backdrop.clone();
+            for rail in &mut screen.rails {
+                rail.dirty = true;
+            }
+            screen.draw_dock(&self.graphics, self.theme, true)?;
+            if screen.settings.top_bar {
+                screen.draw_top_bar(&self.graphics, self.theme, &visual, 0, true)?;
+            }
+        }
+        self.tools.sync_widgets(&self.data_root, self.theme, self.reduced)?;
+        self.tools.preferences_theme(self.theme);
+        self.hero_next = Instant::now();
+        self.refresh_settings_glass(self.hero_next)
     }
 
     fn app_center(&mut self, index: usize) -> Result<()> {

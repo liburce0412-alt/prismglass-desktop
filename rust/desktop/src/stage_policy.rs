@@ -6,6 +6,17 @@ pub(crate) fn can_stage(style: u32) -> bool {
     style & MINIMIZE_BOX == MINIMIZE_BOX
 }
 
+/// Release 2.0.1 restores the standalone placement for both halves when
+/// detaching a member from a pair. A different singleton on the same screen
+/// must not start using a historical placement as a result of this split.
+pub(crate) fn detach_members(members: &mut Vec<isize>, selected: &[isize], use_saved: &mut bool) {
+    let before = members.len();
+    members.retain(|key| !selected.contains(key));
+    if before > 1 && members.len() == 1 {
+        *use_saved = true;
+    }
+}
+
 /// Only an open Stage session may scan or switch. An app discovered on the
 /// current scan cannot move by enrollment alone; later focus changes of
 /// already enrolled apps may use the existing automatic Stage switch.
@@ -36,6 +47,22 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splitting_marks_only_a_newly_single_survivor_for_standalone_placement() {
+        for (members, selected, previous, expected, use_saved) in [
+            (vec![1, 2], vec![2, 2], false, vec![1], true),
+            (vec![1, 2, 3], vec![2, 1], false, vec![3], true),
+            (vec![1, 2, 3], vec![1], false, vec![2, 3], false),
+            (vec![1, 2], vec![1, 2], false, vec![], false),
+            (vec![8], vec![2], false, vec![8], false),
+            (vec![8], vec![2], true, vec![8], true),
+        ] {
+            let (mut group, mut saved) = (members, previous);
+            detach_members(&mut group, &selected, &mut saved);
+            assert_eq!((group, saved), (expected, use_saved));
+        }
+    }
 
     #[test]
     fn closed_sessions_and_new_app_enrollment_never_switch_the_foreground() {

@@ -300,7 +300,12 @@ impl DockSettings {
             }
             Err(error) => return Err(error.into()),
         };
-        let saved: serde_json::Value = serde_json::from_slice(&data)?;
+        Self::decode(monitor, Some(&data))
+    }
+
+    fn decode(monitor: &str, data: Option<&[u8]>) -> Result<Self> {
+        let Some(data) = data else { return Ok(Self::default()) };
+        let saved: serde_json::Value = serde_json::from_slice(data)?;
         if saved["display"].as_str() != Some(monitor) {
             return Err("Dock settings do not belong to this display".into());
         }
@@ -396,7 +401,29 @@ impl DockSettings {
         if self.edge_offset > MAX_DOCK_OFFSET {
             return Err("Invalid Dock edge offset".into());
         }
-        let target = crate::monitor_preferences::dock_file(root, monitor);
+        save_json(&crate::monitor_preferences::dock_file(root, monitor), &self.encoded(monitor))
+    }
+
+    pub fn guarded_edit(
+        &self, root: &Path, monitor: &str, expected: &Self,
+    ) -> Result<crate::settings_file::FileEdit> {
+        if self.edge_offset > MAX_DOCK_OFFSET {
+            return Err("Invalid Dock edge offset".into());
+        }
+        let mut encoded = serde_json::to_vec_pretty(&self.encoded(monitor))?;
+        encoded.push(b'\n');
+        let edit = crate::settings_file::FileEdit::capture(
+            crate::monitor_preferences::dock_file(root, monitor),
+            crate::monitor_preferences::DOCK_LIMIT, encoded,
+        )?;
+        if &Self::decode(monitor, edit.previous())? != expected {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock,
+                "磁盘上的 Dock 设置已更新，原文件保留；请重启应用后检查再保存。").into());
+        }
+        Ok(edit)
+    }
+
+    fn encoded(&self, monitor: &str) -> serde_json::Value {
         let order: Vec<_> = self
             .order
             .iter()
@@ -405,7 +432,7 @@ impl DockSettings {
                 _ => serde_json::json!(action.key()),
             })
             .collect();
-        let saved = serde_json::json!({
+        serde_json::json!({
             "display": monitor,
             "enabled": self.enabled,
             "topBar": self.top_bar,
@@ -415,8 +442,7 @@ impl DockSettings {
             "edge": match self.edge { Edge::Bottom => "bottom", Edge::Left => "left", Edge::Right => "right" },
             "edgeOffset": self.edge_offset,
             "order": order,
-        });
-        save_json(&target, &saved)
+        })
     }
 }
 
