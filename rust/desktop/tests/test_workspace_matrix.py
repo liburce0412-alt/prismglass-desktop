@@ -2,16 +2,44 @@
 No Windows, settings persistence, IME service, file, application or network is used.
 """
 import json
+import mimetypes
+import subprocess
 import sys
+from functools import lru_cache
+from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 from test_workspace_lamps import resource, ORIGIN, ROOT
 
 
-def run(browser, w, h, scale):
+REFERENCE = "a299711d7e63a6f1386369b953f775635053fead"
+
+
+@lru_cache(maxsize=None)
+def release_asset(name):
+    # Serve actual 2.0.1 web files. Do not apply Rust CSS, inject its title bar,
+    # load a running user's installation, or navigate to an external service.
+    if not name or "/" in name or "\\" in name or name in {".", ".."}:
+        return None
+    p = subprocess.run(["git", "show", REFERENCE + ":src/LiquidDesktop/" + name],
+                       cwd=ROOT, capture_output=True)
+    return p.stdout if p.returncode == 0 else None
+
+
+def reference_resource(route):
+    if not route.request.url.startswith(ORIGIN):
+        return route.abort()
+    name = urlsplit(route.request.url).path[1:]
+    data = release_asset(name)
+    if data is None:
+        return route.fulfill(status=404)
+    return route.fulfill(body=data, content_type=mimetypes.guess_type(name)[0] or "application/octet-stream")
+
+
+def run(browser, w, h, scale, reference=False):
     page = browser.new_page(viewport={"width": w, "height": h}, device_scale_factor=1.5)
     errors = []
     page.on("pageerror", lambda err: errors.append(str(err)))
-    page.route("**/*", resource)
+    page.route("**/*", reference_resource if reference else resource)
     page.add_init_script("""window.chrome ??= {}; window.chrome.webview=new EventTarget();
         window.__messages=[]; window.chrome.webview.postMessage=s=>__messages.push(s);
         window.__errors=[];window.addEventListener('error',e=>__errors.push(e.message));""")
@@ -62,15 +90,22 @@ def run(browser, w, h, scale):
         x.command==='open' && x.id==='fx-b' && x.revision===42)""")
     checks += ['pinyin initials', 'pinyin full spelling', 'synthetic composition suppresses partial searches',
                'committed Chinese search selects expected entry', 'activation emits expected revision and app ID']
-    print(json.dumps({'viewport':[w,h],'dpr':1.5,'text':scale,'settings':pages,
+    print(json.dumps({'tested':REFERENCE if reference else 'candidate','viewport':[w,h],'dpr':1.5,'text':scale,'settings':pages,
                       'appCenterCases':len(checks),'results':checks,'pageErrors':errors},ensure_ascii=False),flush=True)
     page.close()
 
 
 if __name__=='__main__':
+    import argparse
+    args=argparse.ArgumentParser(description=__doc__)
+    args.add_argument("chromium", nargs="?")
+    args.add_argument("--reference",action="store_true",help="Use the actual git objects for the 2.0.1 web assets; run separately from the candidate")
+    options=args.parse_args()
+    if options.reference:
+        subprocess.run(["git","cat-file","-e",REFERENCE+"^{commit}"],cwd=ROOT,check=True)
     with sync_playwright() as pw:
-        browser=pw.chromium.launch(executable_path=sys.argv[1] if sys.argv[1:] else None,headless=True)
+        browser=pw.chromium.launch(executable_path=options.chromium,headless=True)
         for w,h in [(560,420),(667,480),(1000,720)]:
             for scale in [100,130]:
-                run(browser,w,h,scale)
+                run(browser,w,h,scale,options.reference)
         browser.close()

@@ -22,13 +22,13 @@ def resource(route):
     name = urlsplit(url).path[1:]
     if name == "workspace.html":
         body = (WEB / name).read_text().replace('<link rel="stylesheet" href="workspace.css">', '').replace('</head>', '<link rel="stylesheet" href="desktop-shell.css"></head>')
+    elif name == "glass-editor.html":
+        body = (WEB / name).read_text().replace('</head>', '<link rel="stylesheet" href="desktop-editor.css"></head>')
     elif name == "workspace.js":
         body = "\n".join(f.read_text() for f in [SHELL / "desktop-shell.js", SHELL / "extension.js", WEB / name])
-    elif name == "glass-editor.html":
-        body = (WEB / name).read_text().replace("</head>", '<link rel="stylesheet" href="desktop-editor.css"></head>')
     elif name == "flight.svg":
         body = (SHELL / name).read_bytes()
-    elif name in ("desktop-shell.css", "desktop-editor.css"):
+    elif name in {"desktop-shell.css", "desktop-editor.css"}:
         body = "\n".join(f.read_text() for f in [SHELL.parent / "material.css", SHELL / "desktop-controls.css", SHELL / name])
     elif name in ASSETS and (WEB / name).is_file():
         body = (WEB / name).read_bytes()
@@ -47,6 +47,8 @@ def verify(browser, scale):
           const o=JSON.parse(s); if(o.action==='close'||o.action==='window') actions.push(o.command||o.action);
         } catch {} };""")
     page.goto(ORIGIN + "workspace.html")
+    geometry = page.evaluate("PrismDesktop.geometry()")
+    assert (geometry["width"], geometry["height"], geometry["materialScale"]) == (1000*scale, 720*scale, scale)
     red = page.locator('[data-window=close]')
     red.wait_for()
     r = red.bounding_box()
