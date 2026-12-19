@@ -253,7 +253,17 @@ try {
             $content = [guid]::NewGuid().ToString('N')
             [IO.File]::WriteAllText($path, $content)
             $dataProof = @{Path=$path; Content=$content}
-            if (!$InstallerIdentityOnly) {
+            if ($InstallerIdentityOnly) {
+                $launcher = $cases.Desktop.launcher
+                $before = (Start-Exact $launcher @('--update-status') -Capture) | ConvertFrom-Json
+                Check ($before.automatic -eq $false -and $null -eq $before.pending) 'Fresh desktop installation has automatic updates disabled and no pending version'
+                Start-Exact $launcher @('--automatic-updates','on')
+                $on = (Start-Exact $launcher @('--update-status') -Capture) | ConvertFrom-Json
+                Check ($on.automatic -eq $true) 'Explicitly enabling desktop automatic updates persists across launcher processes'
+                Start-Exact $launcher @('--automatic-updates','off')
+                $off = (Start-Exact $launcher @('--update-status') -Capture) | ConvertFrom-Json
+                Check ($off.automatic -eq $false) 'Disabling desktop automatic updates persists without starting an update or an app'
+            } else {
                 $native = Join-Path $repo 'rust/desktop/tests/TestIsolatedHost.ps1'
                 & $native -Executable $cases.Desktop.launcher -ReducedMotion -DataDirectory $retainedProfile -OutputDirectory $nativeOutput | Out-Host
                 Check $true 'Installed desktop launcher reached verified Windows readiness'

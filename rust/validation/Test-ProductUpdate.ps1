@@ -306,6 +306,11 @@ try {
         Copy-Item -LiteralPath (Join-Path $n 'manifest.json') -Destination (Join-Path $dest 'manifest.json')
         $launcher=Join-Path $install "$productId-launcher.exe"
         Copy-Item -LiteralPath (Join-Path $n "$productId-launcher.exe") -Destination $launcher
+        if ($kind -eq 'Desktop') {
+            # This fixture explicitly exercises network staging/promotion; fresh normal installs are opt-in.
+            & $launcher --automatic-updates on
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to opt the isolated fixture into its update test' }
+        }
         $catalog=Join-Path $feed "$productId-channel"; $assets=Join-Path $feed "$productId-v$candidateVersion"
         $null=[IO.Directory]::CreateDirectory($catalog); $null=[IO.Directory]::CreateDirectory($assets)
         Copy-Item -LiteralPath (Join-Path $next 'manifest.json') -Destination (Join-Path $catalog 'manifest.json')
