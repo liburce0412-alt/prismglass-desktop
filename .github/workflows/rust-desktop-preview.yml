@@ -127,6 +127,7 @@ jobs:
           node tests/TestGlassOutlineMessages.js
           python -B -m unittest discover -v -s rust/packaging -p test_portable_zip.py
       - name: Package and exercise relocated candidate
+        id: package
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $compiler = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
@@ -157,7 +158,6 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'Disposable GitHub-hosted Windows runner required' }
-          ./rust/validation/Test-InstallerShortcut.ps1
           $out = Join-Path $env:RUNNER_TEMP 'rust-desktop-candidate'
           $export = Join-Path $out 'export'
           $id = (Get-Content -LiteralPath "$export/candidate.json" -Raw | ConvertFrom-Json).release
@@ -167,6 +167,11 @@ jobs:
           $e = Get-Content -LiteralPath "$logs/installed-desktop.json" -Raw | ConvertFrom-Json
           if ($e.nativeHostReadinessChecked -ne $false -or $e.desktop -cne ('{0}+{1}' -f $id.version,$id.build)) { throw 'Unexpected installer test receipt' }
           Copy-Item -LiteralPath "$logs/installed-desktop.json" -Destination $export
+      # Independent gates: even a broken synthetic writer must not hide the
+      # real installer's target, nor may a failing real installer skip its controls.
+      - name: Exercise Unicode shortcut reader positive and negative controls
+        if: "${{ !cancelled() && steps.package.outcome == 'success' }}"
+        run: ./rust/validation/Test-InstallerShortcut.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: PrismGlass-Rust-desktop-preview
