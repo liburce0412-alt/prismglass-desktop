@@ -89,6 +89,7 @@ pub(super) struct Panel {
     note: Option<Note>,
     draft: Option<String>,
     link_edit: Option<(usize, Link)>,
+    rendered_tasks: Vec<(String, bool)>,
     input: HWND,
     second_input: HWND,
     list: HWND,
@@ -102,17 +103,6 @@ pub(super) struct Panel {
 }
 
 impl State {
-    pub(super) fn add_task(&mut self, value: &str) -> io::Result<()> {
-        let title = value.trim().to_owned();
-        if !valid_title(&title) || self.data.tasks.len() >= 50 {
-            return Err(io::Error::other("事项最多 50 条，每条不超过 120 字。"));
-        }
-        self.edit(|data| {
-            data.tasks.push(Task { title, done: false });
-            Ok(())
-        })
-    }
-
     fn set_date(&mut self, title: &str, date: Option<&str>) -> io::Result<()> {
         let title = title.trim();
         let date = date.map(str::trim);
@@ -216,21 +206,9 @@ impl Host {
                 })?;
                 Page::Tasks
             }
-            SidebarAction::ToggleTask { index, title, done }
-            | SidebarAction::RemoveTask { index, title, done } => {
-                state.edit(|data| {
-                    let task = data
-                        .tasks
-                        .get_mut(index)
-                        .filter(|t| t.title == title && t.done == done)
-                        .ok_or_else(|| io::Error::other("待办已更新，请刷新后重试"))?;
-                    if remove {
-                        data.tasks.remove(index);
-                    } else {
-                        task.done = !done;
-                    }
-                    Ok(())
-                })?;
+            SidebarAction::ToggleTask { index, expected }
+            | SidebarAction::RemoveTask { index, expected } => {
+                state.change_task(index, &expected, remove)?;
                 Page::Tasks
             }
             SidebarAction::AddLink { title, url } => {
@@ -390,6 +368,7 @@ impl Panel {
             note: None,
             draft: None,
             link_edit: None,
+            rendered_tasks: Vec::new(),
             input: HWND::default(),
             second_input: HWND::default(),
             list: HWND::default(),
@@ -514,10 +493,16 @@ impl Panel {
                 self.input = self.edit_box("", 120, false, (32, 122, 234, 20))?;
                 self.button("添加事项", PRIMARY, (288, 112, 92, 39))?;
                 self.list = self.list_box((29, 177, 342, 317))?;
-                for item in &state.data.tasks {
+                self.rendered_tasks = state
+                    .data
+                    .tasks
+                    .iter()
+                    .map(|item| (item.title.clone(), item.done))
+                    .collect();
+                for (title, done) in &self.rendered_tasks {
                     append(
                         self.list,
-                        &format!("{}    {}", if item.done { "✓" } else { "○" }, item.title),
+                        &format!("{}    {}", if *done { "✓" } else { "○" }, title),
                     );
                 }
                 self.button("切换完成状态", SECONDARY, (20, 520, 177, 39))?;
@@ -728,14 +713,7 @@ impl Panel {
                 if id == REMOVE && !confirm(self.hwnd, w!("删除选中的事项？")) {
                     return Ok(changed);
                 }
-                state.edit(|data| {
-                    if id == REMOVE {
-                        data.tasks.remove(selected);
-                    } else {
-                        data.tasks[selected].done ^= true;
-                    }
-                    Ok(())
-                })?;
+                state.change_task(selected, &self.rendered_tasks, id == REMOVE)?;
                 changed = Update::Tasks;
             }
             (Page::Countdown, PRIMARY | REMOVE) => {

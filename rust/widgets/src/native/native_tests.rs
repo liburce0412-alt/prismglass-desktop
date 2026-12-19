@@ -1257,23 +1257,20 @@ fn isolated_sidebar_updates_share_personal_data_without_overwriting_a_draft() {
     assert_eq!(summary.task_items, [("校对".to_owned(), true)]);
     let toggle = || SidebarAction::ToggleTask {
         index: 0,
-        title: "校对".into(),
-        done: true,
+        expected: vec![("校对".into(), true)],
     };
     action(toggle()).unwrap();
     assert!(action(toggle()).is_err(), "reject stale task status");
     assert!(
         action(SidebarAction::RemoveTask {
             index: 0,
-            title: "旧项".into(),
-            done: false
+            expected: vec![("旧项".into(), false)],
         })
         .is_err()
     );
     action(SidebarAction::RemoveTask {
         index: 0,
-        title: "校对".into(),
-        done: false,
+        expected: vec![("校对".into(), false)],
     })
     .unwrap();
     let (title, url) = summary.link_items[1].clone();
