@@ -35,6 +35,7 @@ jobs:
           python -B rust/desktop/tests/test_workspace_matrix.py
           python -B rust/desktop/tests/test_workspace_matrix.py --reference
           python -B rust/desktop/tests/test_bookmark_edit.py
+          python -B rust/desktop/tests/test_sidebar_calendar.py
           python -B rust/desktop/tests/test_material_pixels.py
           python -B rust/desktop/tests/test_editor_pause.py
   candidate:
@@ -82,6 +83,8 @@ jobs:
             @('prismglass-shelf','--lib','','win::capture_tests::real_shelf_clears_marked_window_in_both_open_orders_and_after_it_hides'),
             @('prismglass-launch','--lib','','windows::fixture_lifecycle::synthetic_candidate_requires_readiness_and_valid_assets'),
             @('prismglass-widgets','--lib','','native::native_tests::year_dots_calendar_button_opens_without_toggling_an_existing_calendar_off'),
+            @('prismglass-widgets','--lib','','native::native_tests::year_dots_reports_calendar_and_its_physical_center_to_the_sidebar_owner'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::sidebars::web::tests::calendar_uses_the_programmatic_left_sidebar_page_only'),
             @('prismglass-widgets','--lib','','native::native_tests::isolated_sidebar_updates_share_personal_data_without_overwriting_a_draft'),
             @('prismglass-widgets','--lib','','native::native_tests::restored_static_widget_has_a_frame_and_repeated_sync_leaves_settings_at_rest')
           )
