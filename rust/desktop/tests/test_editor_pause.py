@@ -30,7 +30,14 @@ def verify(browser):
     page.route("**/*", serve)
     page.add_init_script("""window.chrome ??= {}; window.chrome.webview = new EventTarget();
         window.chrome.webview.postMessage=()=>{};
-        if(window===top){
+        if(window!==top){
+            window.observedEditorEchoes=[];
+            addEventListener('message',e=>{
+                if(e.source===parent&&e.origin===location.origin&&e.data?.type==='glass-editor-state'){
+                    observedEditorEchoes.push([e.data.settings.glassStyle,e.data.status?.state]);
+                }
+            });
+        }else{
             const raf=requestAnimationFrame.bind(window), held=[];
             window.requestAnimationFrame=callback=>raf(t=>{
                 if(window.holdWorkspaceRaf)held.push(callback);else callback(t);
@@ -61,9 +68,16 @@ def verify(browser):
         except Exception as error:
             raise AssertionError(f"{label}: not idle (before={before}; current={page.evaluate(STATS)})") from error
 
-    def check_idle(label, before):
+    def check_idle(label, before, during=None, one_paint=False):
         wait_idle(label, before)
         a = page.evaluate(STATS)
+        if one_paint:
+            assert a[0] - before == 1, (label, before, a)
+        if during is not None:
+            during()
+        assert_quiet(label, a)
+
+    def assert_quiet(label, a):
         page.wait_for_timeout(500)
         b = page.evaluate(STATS)
         delta = [b[0] - a[0], b[1] - a[1]]
@@ -83,12 +97,33 @@ def verify(browser):
         a = page.evaluate(STATS)[0]
         set_flags(kind == "reduced", kind == "manual", kind == "runtime-pause")
         check_idle(kind, a)
-        # A real change must paint once, then return to 0 frames and 0 uploads.
+        # Paint exactly once for the interactive change. Deliver the real parent
+        # echo only after that frame commits and the idle sample has begun.
+        page.evaluate("holdWorkspaceRaf=true")
         a = page.evaluate(STATS)[0]
         preset = "F" if index % 2 == 0 else "G"
         frame.locator("#edit-preset").select_option(preset)
         assert frame.locator("#preview-panel").get_attribute("data-glass-preset") == preset
-        check_idle(f"{kind} after preset edit", a)
+        page.wait_for_function("key=>PrismWorkspace.state.sent?.glassStyle===key", arg=preset, polling=40)
+        echo_count = frame.locator("body").evaluate("el=>el.ownerDocument.defaultView.observedEditorEchoes.length")
+
+        def confirm_identical_preset():
+            page.evaluate("releaseWorkspaceRaf()")
+            echoed = """([style,start,status])=>document.getElementById('glass-editor').contentWindow
+                .observedEditorEchoes.slice(start).some(m=>m[0]===style&&m[1]===status)"""
+            page.wait_for_function(echoed, arg=[preset, echo_count, "saving"], polling=40)
+            page.evaluate("""key=>{const send=PrismWorkspace.receive;
+                send({type:'settings',snapshot:{...PrismWorkspace.state.settings,glassStyle:key}});
+                send({type:'saved',scope:'settings',message:'已保存'}); }""", preset)
+            page.wait_for_function(echoed, arg=[preset, echo_count, ""], polling=40)
+            assert frame.locator("#editor-save-status").text_content() == "已同步到桌面"
+
+        check_idle(f"{kind} after preset edit + identical host echo", a, confirm_identical_preset, one_paint=True)
+        a = page.evaluate(STATS)[0]
+        page.evaluate("""()=>PrismWorkspace.receive({type:'settings',snapshot:{
+            ...PrismWorkspace.state.settings,glassStyle:'H'}})""")
+        check_idle(f"{kind} after genuine external preset", a, one_paint=True)
+        assert frame.locator("#preview-panel").get_attribute("data-glass-preset") == "H"
         set_flags()
         check_running()
 
@@ -107,13 +142,15 @@ def verify(browser):
     a = page.evaluate(STATS)[0]
     frame.locator("#reduce-motion").press("Space")
     check_idle("local reduce motion", a)
-    # A host pause and an OS pause must not overwrite an explicit local choice.
-    a = page.evaluate(STATS)[0]
-    set_flags(manual=True)
-    check_idle("local reduce motion + host pause", a)
-    a = page.evaluate(STATS)[0]
-    set_flags()
-    check_idle("local reduce motion after host resume", a)
+    # Check both real policy messages reached the editor via the disabled state.
+    # Turning off one reason is a UI change, not a paint, while another still applies.
+    for manual, label in [(True, "local reduce motion + host pause"),
+                          (False, "local reduce motion after host resume")]:
+        a = page.evaluate(STATS)
+        set_flags(manual=manual)
+        page.wait_for_function("""expected=>document.getElementById('glass-editor').contentDocument
+            .getElementById('reduce-motion').disabled===expected""", arg=manual, polling=40)
+        assert_quiet(label, a)
     page.emulate_media(reduced_motion="reduce")
     page.emulate_media(reduced_motion="no-preference")
     assert frame.locator("#reduce-motion").is_checked()
