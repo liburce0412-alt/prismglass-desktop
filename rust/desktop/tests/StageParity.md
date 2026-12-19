@@ -8,3 +8,11 @@
 - 拆出后建立独立组并选中切换；使用保留的独立窗口尺寸/位置、同屏工作区边界和应用尺寸限制，不把上一个组的平铺尺寸当成独立尺寸。编组本身不改变任何窗口。
 - `stage::singleton_tests::stage_enrollment_and_split_preserve_windows_until_activation`：同一隔离测试桌面用三个自有 HWND 验证重复扫描不重复入组、拆组选择、另一组不受影响、不在编组时改变位置或最小化。没有运行恢复进程、激活实际窗口、读取像素或注册缩略图。实际动画切换仍须 Windows 复验。
 - S06 仍需 Windows 实际窗口和隔离测试数据：同屏组间切换、DWM 实时缩略图以及受保护内容的占位、动画逆转和恢复、退出后的 HWND 和监听清理、窗口关闭或重开。双屏、混合 DPI、全屏遮挡和跨屏组移动需要相应设备布局。不要捕获用户实际窗口。
+
+### 拆组后原来那一侧也应恢复独立尺寸
+
+2.0.1 `StageManager.Split` 不仅给拆出的窗口设置独立布局；当原组只剩一个窗口时，也给这个留下的窗口设置独立布局。起点 `477050c` 只处理了拆出的一侧，剩余窗口下次被选中时可能沿用合并时的平铺尺寸。修复只影响此次拆到一员的原组，不改变无关单窗组或仍有多员的组。
+
+- 原版：`pwsh -NoProfile -File rust/desktop/tests/TestStageSplitReference.ps1`。从固定提交 `a299711` 提取并执行真实 `Split` 方法，比较两窗组和三窗组；非活动组、不接入系统窗口。仅证明原版如何设置后续布局，不是原版窗口截图或物理操作。
+- 候选共享逻辑：`cargo test --locked -p prismglass-desktop --bin prismglass-desktop -- stage_policy::tests`。六组输入覆盖选中重复、留下一个、留下多个、全部拆出、无关单窗以及该单窗已要求使用独立布局；旧分支“仅删除成员”的对照在第一组就失败。
+- 候选 Windows：`cargo test --locked -p prismglass-desktop --bin prismglass-desktop -- stage::singleton_tests::split_plans_original_bounds_for_both_windows_and_prunes_closed_groups --exact`。在非输入桌面创建三个自有 HWND，记录独立几何，手工布置其中两个模拟既有平铺，验证真实拆组和切换所用布局函数为两边分别给出各自独立几何，不移动无关窗口。关闭两侧后刷新组、激活剩余单窗、关闭并重新登记。未启动恢复进程、抓屏、枚举应用、发送全局输入或注册 DWM 缩略图。原生运行结果以对应提交的 Windows 检查为准；动画、焦点、跨屏和真实窗口视觉仍待实机。
