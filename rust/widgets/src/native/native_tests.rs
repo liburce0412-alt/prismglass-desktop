@@ -2722,3 +2722,34 @@ fn windows_playing_and_paused_cover_use_an_actual_silent_system_media_session() 
     handle.close().unwrap();
     handle.wait().unwrap();
 }
+
+#[test]
+fn workbench_settings_compare_on_widget_owner_then_allow_reviewed_retry() {
+    let _window = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut options = WidgetOptions::new(root.to_owned());
+    options.display_scope = Some(RECT { left: 100, top: 100, right: 1100, bottom: 900 });
+    options.lifecycle_fixture = true;
+    let _desktop = PrivateDesktop::new(&mut options).unwrap();
+    let handle = start(options).unwrap();
+
+    let saved_settings = || crate::widget_settings(root).unwrap();
+    let draft_base = saved_settings();
+    assert!(!draft_base.layout_locked);
+    // Another entry point saves on the same owner before the workbench command.
+    handle.apply_settings(None, Some(vec![Kind::Battery]), None).unwrap();
+    let file = root.join("widgets.json");
+    let bytes = fs::read(&file).unwrap();
+    let stale = handle.apply_settings_if_current(draft_base, None, None, Some(true)).unwrap_err();
+    assert_eq!(stale.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    assert!(!saved_settings().layout_locked);
+
+    handle.apply_settings_if_current(saved_settings(), None, None, Some(true)).unwrap();
+    let confirmed = saved_settings();
+    assert!(confirmed.layout_locked);
+    assert_eq!(confirmed.auto_hide, vec![Kind::Battery]);
+    handle.close().unwrap();
+    handle.wait().unwrap();
+}
