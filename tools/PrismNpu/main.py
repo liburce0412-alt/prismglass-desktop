@@ -79,6 +79,12 @@ class PrismNpu:
             h = max(2, round(max(np.linalg.norm(ordered[0] - ordered[3]), np.linalg.norm(ordered[1] - ordered[2]))))
             transform = cv2.getPerspectiveTransform(ordered, np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], np.float32))
             crop = cv2.warpPerspective(image, transform, (w, h), borderMode=cv2.BORDER_REPLICATE)
+            # A padded detector can propose a box on a completely solid region.
+            # A recognizer will still assign a character to its noise. Reject
+            # only genuinely uniform crops (no low-contrast cutoff); scan in
+            # bounded strips to avoid a full-size extra comparison bitmap.
+            if all(np.all(crop[row:row+32] == crop[0, 0]) for row in range(0, h, 32)):
+                continue
             if h > w * 1.5:
                 crop = cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE)
             rw = min(640, max(1, int(np.ceil(48 * crop.shape[1] / crop.shape[0]))))
