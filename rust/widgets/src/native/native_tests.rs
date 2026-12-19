@@ -1995,6 +1995,121 @@ fn isolated_backdrops_refresh_only_visible_windows_and_coalesce_updates() {
 }
 
 #[test]
+fn all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads() {
+    let _window = WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let scope = RECT { left: 120, top: 110, right: 1420, bottom: 1010 };
+    let opts = || {
+        let mut options = WidgetOptions::new(root.to_owned());
+        options.display_scope = Some(scope);
+        options.lifecycle_fixture = true;
+        options
+    };
+    let mut options = opts();
+    let _desktop = PrivateDesktop::new(&mut options).unwrap();
+    let private = options.desktop;
+    let reopen = || {
+        let mut options = opts();
+        options.desktop = private;
+        start(options).unwrap()
+    };
+    {
+        let mut state = State::open(root).unwrap();
+        state.data.reduced_motion = true;
+        state.add_task("合成测试事项").unwrap();
+        state.data.target_title = "合成测试日期".into();
+        state.data.target = Some("2030-04-10".into());
+        state.save().unwrap();
+    }
+    assert_eq!(Kind::ALL.len(), 24);
+    let wait = |host: &WidgetHandle, kind: Kind, show: bool, phase: &str| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let stored = saved(root).and_then(|data| data.layouts.get(&kind).copied());
+            if stored.is_some_and(|layout| layout.visible == show) && visibility(host, kind) == show {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{kind:?} · {phase}: expected HWND and config visible={show}");
+            thread::sleep(Duration::from_millis(15));
+        }
+    };
+    let bounds = |host: &WidgetHandle, kind| {
+        let (hwnd, frames) = frame(host, kind).unwrap();
+        assert!(frames > 0, "{kind:?} has not painted");
+        assert_eq!(unsafe { GetWindowThreadProcessId(hwnd, None) },
+            unsafe { GetWindowThreadProcessId(HWND(host.bus.window.load(Ordering::Acquire) as _), None) });
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut rect) }.unwrap();
+        assert!(
+            rect.left >= scope.left && rect.top >= scope.top && rect.right <= scope.right
+                && rect.bottom <= scope.bottom && rect.left < rect.right && rect.top < rect.bottom,
+            "{kind:?} window outside the synthetic work area: {rect:?}"
+        );
+        (hwnd, rect)
+    };
+
+    let coordinates = |layout: Layout| (layout.x, layout.y, layout.scale, layout.visible);
+
+    let handle = start(options).unwrap();
+    let mut layout = std::collections::BTreeMap::new();
+    for (i, kind) in Kind::ALL.into_iter().enumerate() {
+        handle.show_widget(kind).unwrap();
+        wait(&handle, kind, true, "initial show");
+        let (window, rect) = bounds(&handle, kind);
+        let mut initial = saved(root).unwrap().layouts[&kind];
+        handle.toggle(kind).unwrap();
+        wait(&handle, kind, false, "hide");
+        assert_eq!(frame(&handle, kind).unwrap().0, window, "{kind:?} destroyed instead of hiding");
+        handle.show_widget(kind).unwrap();
+        wait(&handle, kind, true, "show again");
+        assert_eq!(bounds(&handle, kind), (window, rect));
+        // Keep half visible for the first restart, half for the second.
+        if i % 2 == 1 {
+            handle.toggle(kind).unwrap();
+            wait(&handle, kind, false, "save hidden for restart");
+            initial.visible = false;
+        }
+        layout.insert(kind, initial);
+        println!("WIDGET_LIFECYCLE kind={kind:?} show=true hide=true reopen_same_window=true");
+    }
+    handle.close().unwrap();
+    handle.wait().unwrap();
+
+    let handle = reopen();
+    for (kind, expected) in &layout {
+        wait(&handle, *kind, expected.visible, "first restart");
+        assert_eq!(coordinates(saved(root).unwrap().layouts[kind]), coordinates(*expected));
+        if expected.visible {
+            bounds(&handle, *kind);
+        } else {
+            assert!(frame(&handle, *kind).is_none(), "{kind:?} painted even though startup state is hidden");
+        }
+    }
+    let enabled = Kind::ALL.into_iter().filter(|kind| !layout[kind].visible).collect();
+    handle.apply_settings(Some(enabled), None, Some(true)).unwrap();
+    for (kind, expected) in &mut layout {
+        expected.visible = !expected.visible;
+        wait(&handle, *kind, expected.visible, "swap via manager settings");
+    }
+    handle.close().unwrap();
+    handle.wait().unwrap();
+
+    let handle = reopen();
+    for (kind, expected) in &layout {
+        wait(&handle, *kind, expected.visible, "second restart");
+        assert_eq!(coordinates(saved(root).unwrap().layouts[kind]), coordinates(*expected));
+        if expected.visible { bounds(&handle, *kind); }
+    }
+    assert!(saved(root).unwrap().layout_locked);
+    handle.close().unwrap();
+    handle.wait().unwrap();
+    println!("WIDGET_LIFECYCLE restored_all_24_across_two_starts=true");
+    // Intentionally not exercised: live battery/network/weather/media, photo
+    // picker and slot content, system shortcuts, drawing accuracy and cross-screen drag.
+}
+
+#[test]
 #[ignore = "Collect every desktop card in both themes on a non-input desktop"]
 fn private_all_widget_cards() {
     use crate::{WeatherSky, WeatherTile};
