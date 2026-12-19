@@ -1,52 +1,59 @@
-Candidate 447ac77 | Linux x86_64 | rustc 1.100.1 | synthetic data only
+Candidate e792863 | Linux x86_64 | rustc 1.100.1 | synthetic data only
 cargo test --locked --offline --workspace --exclude prismglass-display --no-fail-fast
-Windows-only display is excluded on this Linux command, NOT from the Windows all-target check.
+Windows-only display excluded ONLY from this Linux run. Multiple harnesses may execute the same test.
 
 test backdrop_policy::tests::opting_in_still_requires_a_verified_clean_shell_or_player ... ok
-test backdrop_refresh::tests::timeout_clears_stale_texture_without_spawning_workers_and_can_recover ... ok
-test backdrop_refresh::tests::explicit_refresh_drops_obsolete_worker_and_failed_upload_can_retry_the_same_file ... ok
-test calculator::tests::buttons_keyboard_selection_and_last_result_share_one_view ... ok
-test calculator::tests::follows_shell_shelf_calculator_precedence_and_precision ... ok
-test startup::tests::early_and_late_ready_keep_the_current_glass_pose ... ok
 test backdrop_policy::tests::wallpaper_only_never_selects_windows_graphics_capture ... ok
-test settings_file::tests::partial_write_fails_without_destroying_last_good_settings ... ok
-test startup::tests::reduced_motion_renders_both_lines_and_reveals_immediately ... ok
-test appearance_file::tests::oversized_input_stops_reading_after_a_single_excess_byte ... ok
-test dock::tests::orientation_and_dpi_share_the_icon_and_hit_geometry ... ok
-test dock::tests::foreground_occlusion_and_edge_dwell_keep_the_legacy_delays ... ok
 test backdrop_refresh::tests::a_failed_or_disconnected_source_clears_once_and_retries_on_a_timer ... ok
+test backdrop_refresh::tests::explicit_refresh_drops_obsolete_worker_and_failed_upload_can_retry_the_same_file ... ok
+test backdrop_refresh::tests::timeout_clears_stale_texture_without_spawning_workers_and_can_recover ... ok
+test calculator::tests::follows_shell_shelf_calculator_precedence_and_precision ... ok
+test dock::tests::foreground_occlusion_and_edge_dwell_keep_the_legacy_delays ... ok
+test dock::tests::orientation_and_dpi_share_the_icon_and_hit_geometry ... ok
+test calculator::tests::buttons_keyboard_selection_and_last_result_share_one_view ... ok
+test appearance_file::tests::oversized_input_stops_reading_after_a_single_excess_byte ... ok
+test startup::tests::early_and_late_ready_keep_the_current_glass_pose ... ok
+test frame_pacing::tests::deadlines_keep_each_display_on_its_own_period_and_skip_missed_frames ... ok
 test startup::tests::progress_waits_for_milestones ... ok
+test stage_area::tests::hidden_empty_or_other_display_strip_does_not_reserve_work_area ... ok
+test startup::tests::reduced_motion_renders_both_lines_and_reveals_immediately ... ok
+test settings_file::tests::partial_write_fails_without_destroying_last_good_settings ... ok
 test startup::tests::the_glint_reaches_the_pen_and_wish_follows_english ... ok
+test stage_area::tests::visible_strip_reclaims_after_hiding_and_preserves_gutter_on_both_sides ... ok
 test appearance_file::tests::exact_budget_round_trips_with_unknown_fields_but_one_more_byte_cannot_be_saved ... ok
 test outline::tests::continuous_corners_match_independent_fourth_power_and_all_four_hit_edges ... ok
 test native_lua_and_rust_match_bottom_dock ... ignored, Run CompareDock.ps1 to capture matching inputs with native Rainmeter
-test dock::tests::foreground_occlusion_and_edge_dwell_keep_the_legacy_delays ... ok
 test dock::tests::orientation_and_dpi_share_the_icon_and_hit_geometry ... ok
+test dock::tests::foreground_occlusion_and_edge_dwell_keep_the_legacy_delays ... ok
+test missing_measurements_cannot_pass_an_acceptance_row - should panic ... ok
+test released_lua_source_matches_rust_under_synthetic_meter_inputs ... ok
 test resolved_uniforms_match_web_catalog_including_custom_models ... ok
 test tests::product_manifest_validates_identity_file_set_and_declared_release ... ok
 test tests::each_product_keeps_the_last_ready_version_through_failure_and_retry ... ok
 test avoidance::tests::signed_rail_reservations_keep_the_reveal_position_and_the_scaled_gap ... ok
-test tests::rope_load_sway_and_capture_threshold_terminate ... ok
 test tests::duplicate_sources_restart_and_take_down_preserve_the_same_png ... ok
+test tests::rope_load_sway_and_capture_threshold_terminate ... ok
 test tests::crop_roundtrip_and_annotations_keep_source_pixels_and_dimensions ... ok
 test tests::overflow_clear_and_failed_recycle_preserve_files ... ok
 test tests::cma_capture_retains_distinct_data_and_fetch_times_and_nullable_fields ... ok
 test tests::dns_recovery_for_mainland_primary_is_last_after_transport_failure ... ok
 test tests::failure_preserves_cache_bytes_and_city_switch_does_not_inherit_sample ... ok
 test tests::model_error_allows_same_host_general_but_rate_limit_does_not ... ok
-test tests::online_geocoding_distinguishes_residential_places_and_deduplicates ... ok
-test transport::tests::dns_keeps_only_public_addresses_for_the_queried_host ... ok
 test tests::msn_is_first_and_its_current_local_day_survives_a_cache_only_restart ... ok
 test tests::model_humidity_is_validated_and_unknown_code_has_no_clear_icon ... ok
-test tests::timed_out_mainland_primary_uses_independent_slot_and_explicit_cache_on_restart ... ok
+test tests::online_geocoding_distinguishes_residential_places_and_deduplicates ... ok
+test transport::tests::dns_keeps_only_public_addresses_for_the_queried_host ... ok
 test tests::offline_catalog_preserves_real_city_identity_and_queries_before_network ... ok
-test tests::unavailable_daily_does_not_erase_interval_or_use_yesterdays_range_after_midnight ... ok
 test tests::seven_timer_validates_humidity_without_turning_humid_into_fog ... ok
-test model::tests::calendar_leap_days_and_sunpath_require_real_local_date_and_expiry ... ok
+test tests::unavailable_daily_does_not_erase_interval_or_use_yesterdays_range_after_midnight ... ok
+test tests::timed_out_mainland_primary_uses_independent_slot_and_explicit_cache_on_restart ... ok
+test model::tests::absolute_timer_survives_pause_restart_and_hidden_completion_once ... ok
+test model::tests::cadence_has_no_hidden_or_static_repaint_and_respects_reduced_motion ... ok
 test model::tests::bundled_skin_roster_matches_widget_and_desktop_entries ... ok
+test model::tests::edit_bookmark_in_place_at_limit_and_persist_it_after_reopen ... ok
+test model::tests::calendar_leap_days_and_sunpath_require_real_local_date_and_expiry ... ok
 test personal::tests::note_conflict_preserves_external_update_and_the_draft_is_retryable ... ok
 test personal::tests::terrarium_awards_earned_rounds_once_and_preserves_all_bottles ... ok
-test model::tests::cadence_has_no_hidden_or_static_repaint_and_respects_reduced_motion ... ok
-test model::tests::absolute_timer_survives_pause_restart_and_hidden_completion_once ... ok
+test model::tests::stale_or_invalid_bookmark_edit_is_atomic_and_preserves_existing_items ... ok
 
-45 passed; 0 failed; 1 intentionally ignored (native Rainmeter comparison).
+52 executions passed; 0 failed; 1 intentionally ignored (actual native Rainmeter comparison).

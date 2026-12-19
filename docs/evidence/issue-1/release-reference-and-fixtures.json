@@ -1,0 +1,262 @@
+{
+  "method": "Isolated local assets, synthetic webview state. No system IME, shell activation, personal display or Windows visual acceptance.",
+  "source": "a299711d7e63a6f1386369b953f775635053fead (actual released web assets, separate invocation)",
+  "candidate": "73c9262",
+  "matchedCases": [
+    {
+      "viewport": [
+        560,
+        420
+      ],
+      "dpr": 1.5,
+      "text": 100,
+      "settings": [
+        "welcome",
+        "startup",
+        "appearance",
+        "glass",
+        "weather",
+        "components",
+        "launcher",
+        "dock",
+        "lyrics",
+        "shortcuts",
+        "displays",
+        "performance",
+        "npu",
+        "companion",
+        "updates"
+      ],
+      "appCenterCases": 21,
+      "pageErrors": []
+    },
+    {
+      "viewport": [
+        560,
+        420
+      ],
+      "dpr": 1.5,
+      "text": 130,
+      "settings": [
+        "welcome",
+        "startup",
+        "appearance",
+        "glass",
+        "weather",
+        "components",
+        "launcher",
+        "dock",
+        "lyrics",
+        "shortcuts",
+        "displays",
+        "performance",
+        "npu",
+        "companion",
+        "updates"
+      ],
+      "appCenterCases": 21,
+      "pageErrors": []
+    },
+    {
+      "viewport": [
+        667,
+        480
+      ],
+      "dpr": 1.5,
+      "text": 100,
+      "settings": [
+        "welcome",
+        "startup",
+        "appearance",
+        "glass",
+        "weather",
+        "components",
+        "launcher",
+        "dock",
+        "lyrics",
+        "shortcuts",
+        "displays",
+        "performance",
+        "npu",
+        "companion",
+        "updates"
+      ],
+      "appCenterCases": 21,
+      "pageErrors": []
+    },
+    {
+      "viewport": [
+        667,
+        480
+      ],
+      "dpr": 1.5,
+      "text": 130,
+      "settings": [
+        "welcome",
+        "startup",
+        "appearance",
+        "glass",
+        "weather",
+        "components",
+        "launcher",
+        "dock",
+        "lyrics",
+        "shortcuts",
+        "displays",
+        "performance",
+        "npu",
+        "companion",
+        "updates"
+      ],
+      "appCenterCases": 21,
+      "pageErrors": []
+    },
+    {
+      "viewport": [
+        1000,
+        720
+      ],
+      "dpr": 1.5,
+      "text": 100,
+      "settings": [
+        "welcome",
+        "startup",
+        "appearance",
+        "glass",
+        "weather",
+        "components",
+        "launcher",
+        "dock",
+        "lyrics",
+        "shortcuts",
+        "displays",
+        "performance",
+        "npu",
+        "companion",
+        "updates"
+      ],
+      "appCenterCases": 21,
+      "pageErrors": []
+    },
+    {
+      "viewport": [
+        1000,
+        720
+      ],
+      "dpr": 1.5,
+      "text": 130,
+      "settings": [
+        "welcome",
+        "startup",
+        "appearance",
+        "glass",
+        "weather",
+        "components",
+        "launcher",
+        "dock",
+        "lyrics",
+        "shortcuts",
+        "displays",
+        "performance",
+        "npu",
+        "companion",
+        "updates"
+      ],
+      "appCenterCases": 21,
+      "pageErrors": []
+    }
+  ],
+  "appCenterChecks": [
+    "fast center pass reorders once without creating a folder",
+    "internal drop cancels external Dock handoff",
+    "drag holds the host interaction lock",
+    "center dwell reveals folder preview",
+    "Escape cancels preview without metadata mutation",
+    "folder drop asks only for its name",
+    "folder creation is one explicit transaction",
+    "dropping on folder moves once",
+    "dropping on category moves once",
+    "background snapshot preserves active drag nodes",
+    "external dragend does not infer cancellation from dropEffect none",
+    "continuous edge dwell turns exactly one page",
+    "leaving and reentering page edge permits next page",
+    "hiding cancels an unfinished external drag",
+    "rapid hide and reopen resumes latest search draft",
+    "drag checks produce no JavaScript errors",
+    "pinyin initials",
+    "pinyin full spelling",
+    "synthetic composition suppresses partial searches",
+    "committed Chinese search selects expected entry",
+    "activation emits expected revision and app ID"
+  ],
+  "bookmark": [
+    {
+      "dpr": 1,
+      "passed": [
+        "legacy capability gate",
+        "same-name selection",
+        "cancel",
+        "save payload",
+        "failed save retains draft",
+        "retry and update",
+        "remove edited link"
+      ]
+    },
+    {
+      "dpr": 1.5,
+      "passed": [
+        "legacy capability gate",
+        "same-name selection",
+        "cancel",
+        "save payload",
+        "failed save retains draft",
+        "retry and update",
+        "remove edited link"
+      ]
+    }
+  ],
+  "materials": [
+    "GPU: ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+    "Sky E -> Serpantinum: 5579 pixels changed",
+    "Sky J -> Serpantinum: 7540 pixels changed",
+    "Sky I -> Serpantinum: 7542 pixels changed",
+    "Sky {\"A\": \"3ade32aa4adf\", \"B\": \"e738d35799c0\", \"C\": \"45bedef28e29\", \"D\": \"b47c35b70e9e\", \"E\": \"1866dd61b554\", \"F\": \"6c732f5877fa\", \"G\": \"d2c3196188e1\", \"H\": \"500f16ad36cc\", \"I\": \"9d20dbddfba4\", \"J\": \"9c2814336cc8\"}",
+    "Astro E -> Serpantinum: 5574 pixels changed",
+    "Astro J -> Serpantinum: 7547 pixels changed",
+    "Astro I -> Serpantinum: 7537 pixels changed",
+    "Astro {\"A\": \"599f1aeb5291\", \"B\": \"6cdea3c665b0\", \"C\": \"e19847a293f3\", \"D\": \"70faf680ecdd\", \"E\": \"82625d6203b6\", \"F\": \"1cbb17f3aaf3\", \"G\": \"3a82c38ad0a7\", \"H\": \"192e9c47ff03\", \"I\": \"153907c802c4\", \"J\": \"d333370f24b9\"}",
+    "B 1.5x mean RGB error vs 1x: legacy pixels 9.989, workbench DIP 2.703",
+    "B 2x mean RGB error vs 1x: legacy pixels 10.155, workbench DIP 2.489",
+    "E 1.5x mean RGB error vs 1x: legacy pixels 33.106, workbench DIP 7.417",
+    "E 2x mean RGB error vs 1x: legacy pixels 30.439, workbench DIP 6.657",
+    "F 1.5x mean RGB error vs 1x: legacy pixels 13.836, workbench DIP 2.915",
+    "F 2x mean RGB error vs 1x: legacy pixels 11.943, workbench DIP 2.823",
+    "I 1.5x mean RGB error vs 1x: legacy pixels 5.931, workbench DIP 5.069",
+    "I 2x mean RGB error vs 1x: legacy pixels 10.424, workbench DIP 4.424",
+    "J 1.5x mean RGB error vs 1x: legacy pixels 11.656, workbench DIP 4.851",
+    "J 2x mean RGB error vs 1x: legacy pixels 15.598, workbench DIP 4.752"
+  ],
+  "editorPause": [
+    "reduced: 0 frames / 0 uploads in 500 ms; motion,interaction=[False, 0]",
+    "manual: 0 frames / 0 uploads in 500 ms; motion,interaction=[False, 0]",
+    "runtime-pause: 0 frames / 0 uploads in 500 ms; motion,interaction=[False, 0]",
+    "OS reduced motion: 0 frames / 0 uploads; dynamic preview disabled.",
+    "Unpause resumed only eligible animation; static edits and local reduce-motion preference survived."
+  ],
+  "editorPauseVerifiedAt": "b851ad3",
+  "dockLua": {
+    "release": "a299711",
+    "slots": 53,
+    "geometryValues": 530,
+    "cases": 6,
+    "requiredFile": "rust/desktop/tests/release-2.0.1-dock-source.tsv",
+    "sha256": "c1877ba039144750c99f1fa004429c9dfe75a1eea6008d4768f3b095047cba3c",
+    "notTested": "actual Rainmeter and native Rust desktop side-by-side"
+  },
+  "testBinarySelection": {
+    "candidate": "c4441c6",
+    "testScript": "rust/desktop/tests/TestHarnessLayout.ps1",
+    "selectedFixtures": 15,
+    "startedExecutables": 0
+  }
+}
