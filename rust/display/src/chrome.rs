@@ -1,6 +1,7 @@
 //! Borderless PrismGlass windows. The whole HWND is client space. Native
 //! windows blend the controls into their first existing row, the preview
 //! composites the same pixels on its D3D surface, and WebView owns its DOM.
+mod outline;
 mod paint;
 pub use paint::LampImage;
 #[cfg(test)]
@@ -317,8 +318,8 @@ impl Layout {
         }
         if !self.zoomed && self.style.contains(WS_THICKFRAME) {
             let edge = self.px(5);
-            // The intersection of two 5 DIP edge strips is entirely outside
-            // a 20 DIP arc. Follow the visible diagonal into the window.
+            // Diagonal grips extend beyond the narrow edge strips so they
+            // remain usable where the continuous corner clips the window.
             let grip = self.px(CORNER_GRIP);
             let near_x = p.x.min(self.width - 1 - p.x);
             let near_y = p.y.min(self.height - 1 - p.y);
@@ -379,6 +380,50 @@ fn snapped(hwnd: HWND) -> bool {
     query.is_some_and(|test| unsafe { test(hwnd).as_bool() })
 }
 
+/// Win32 consumes a size-prefixed, DWORD-aligned RGNDATA block, containing
+/// y-sorted, non-overlapping RECTs immediately after the header.
+fn continuous_region(w: i32, h: i32, r: i32) -> HRGN {
+    use std::mem::align_of;
+    const {
+        assert!(align_of::<RGNDATAHEADER>() <= align_of::<u32>());
+        assert!(align_of::<RECT>() <= align_of::<u32>());
+        assert!(size_of::<RGNDATAHEADER>() % size_of::<u32>() == 0);
+        assert!(size_of::<RECT>() % size_of::<u32>() == 0);
+    }
+    let bands = outline::bands(w, h, r);
+    let header_len = size_of::<RGNDATAHEADER>();
+    let region_len = bands.len() * size_of::<RECT>();
+    let Ok(total) = u32::try_from(header_len + region_len) else {
+        return HRGN::default();
+    };
+    let mut words = vec![0u32; total as usize / size_of::<u32>()];
+    let header = words.as_mut_ptr().cast::<RGNDATAHEADER>();
+    unsafe {
+        header.write(RGNDATAHEADER {
+            dwSize: header_len as u32,
+            iType: RDH_RECTANGLES,
+            nCount: bands.len() as u32,
+            nRgnSize: region_len as u32,
+            rcBound: RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            },
+        });
+        let rects = header.add(1).cast::<RECT>();
+        for (i, [left, top, right, bottom]) in bands.into_iter().enumerate() {
+            rects.add(i).write(RECT {
+                left,
+                top,
+                right,
+                bottom,
+            });
+        }
+        ExtCreateRegion(None, total, header.cast())
+    }
+}
+
 impl Frame {
     fn hwnd(&self) -> HWND {
         HWND(self.handle as _)
@@ -414,10 +459,8 @@ impl Frame {
             *last = outline;
         }
         unsafe {
-            // GDI excludes the right and bottom bounds. Match all four arcs
-            // and let Windows use this same region for drawing and input.
-            let region =
-                outline.map(|(w, h, r)| CreateRoundRectRgn(0, 0, w + 1, h + 1, r * 2, r * 2));
+            // The region owns both the outer clip and physical input.
+            let region = outline.map(|(w, h, r)| continuous_region(w, h, r));
             if region.is_some_and(|r| r.is_invalid()) || SetWindowRgn(hwnd, region, true) == 0 {
                 // Windows only takes ownership on success.
                 if let Some(region) = region.filter(|r| !r.is_invalid()) {
@@ -732,6 +775,16 @@ unsafe extern "system" fn procedure(
         }
         WM_NCHITTEST => {
             if let Some((layout, point)) = pointer(&frame, lp, false) {
+                // Most physical events are already clipped by the OS. Explicit
+                // non-client hit queries must not offer resize at a clear pixel.
+                if frame
+                    .outline
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|(w, h, r)| !outline::contains(w, h, r, point.x, point.y))
+                {
+                    return LRESULT(HTNOWHERE as isize);
+                }
                 let mut hit = layout.hit(point, frame.mode != Mode::Web);
                 if hit == HTCLIENT
                     && frame.mode != Mode::Web
