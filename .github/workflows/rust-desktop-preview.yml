@@ -35,7 +35,10 @@ jobs:
           python -B rust/desktop/tests/test_workspace_matrix.py
           python -B rust/desktop/tests/test_workspace_matrix.py --reference
           python -B rust/desktop/tests/test_bookmark_edit.py
+          python -B rust/desktop/tests/test_ocr_cancel.py
+          python -B rust/desktop/tests/test_update_consent.py
           python -B rust/desktop/tests/test_sidebar_tasks.py
+          python -B rust/desktop/tests/test_offline_monitors.py
           python -B rust/desktop/tests/test_sidebar_calendar.py
           python -B rust/desktop/tests/test_material_pixels.py
           python -B rust/desktop/tests/test_editor_pause.py
@@ -80,6 +83,10 @@ jobs:
           # These run on a disposable Actions VM, with a generated 1x1 texture
           # or a private test desktop. Do not run capture or physical-host suites.
           $cases = @(
+            @('prismglass-desktop','--bin','prismglass-desktop','local_tools::tests::cancel_owned_ocr_child_and_retry_with_a_new_job'),
+            @('prismglass-desktop','--bin','prismglass-desktop','stage::singleton_tests::stage_enrollment_and_split_preserve_windows_until_activation'),
+            @('prismglass-desktop','--bin','prismglass-desktop','stage::eligibility_tests::non_minimizable_window_is_rejected_before_grouping_or_applying_a_transition'),
+            @('prismglass-desktop','--bin','prismglass-desktop','host::workspace::settings::monitor_tests::offline_dock_roundtrip_only_touches_the_target_and_preserves_prior_bytes'),
             @('prismglass-desktop','--bin','prismglass-desktop','lyrics::tests::consent_and_all_eight_styles_persist_in_preview_settings'),
             @('prismglass-desktop','--bin','prismglass-desktop','lyrics::tests::lrclib_requires_matching_version_escapes_metadata_and_rejects_wrong_timings'),
             @('prismglass-desktop','--bin','prismglass-desktop','lyrics::tests::qq_uses_one_verified_mid_and_rejects_ambiguous_or_missing_details'),
@@ -89,6 +96,8 @@ jobs:
             @('prismglass-desktop','--bin','prismglass-desktop','island::tests::timing_offsets_and_blank_lrc_cues_match_the_desktop_dock'),
             @('prismglass-desktop','--bin','prismglass-desktop','graphics::initial_backdrop_tests::native_startup_and_theme_replay_cannot_draw_fixture_scenery_by_default'),
             @('prismglass-shelf','--lib','','win::capture_tests::real_shelf_clears_marked_window_in_both_open_orders_and_after_it_hides'),
+            @('prismglass-launch','--lib','','tests::desktop_update_check_stays_metadata_only_until_explicit_opt_in'),
+            @('prismglass-launch','--lib','','windows::revoking_desktop_updates_stops_an_inflight_synthetic_payload'),
             @('prismglass-launch','--lib','','windows::fixture_lifecycle::synthetic_candidate_requires_readiness_and_valid_assets'),
             @('prismglass-widgets','--lib','','native::native_tests::year_dots_calendar_button_opens_without_toggling_an_existing_calendar_off'),
             @('prismglass-widgets','--lib','','native::native_tests::all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads'),
@@ -135,6 +144,9 @@ jobs:
           $actual = (& "$moved/prismglass-desktop-launcher.exe" --build-info | Out-String) | ConvertFrom-Json
           if ($actual.product -cne $r.product -or $actual.version -cne $r.version -or $actual.build -cne $r.build) { throw 'Relocated launcher identity mismatch' }
           $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          $consent = (./rust/validation/Test-PortableUpdateConsent.ps1 -Archive $zip -ExpectedSha256 $sha | Out-String) | ConvertFrom-Json
+          if ($consent.release.build -cne $r.build -or $consent.freshAutomatic -ne $false) { throw 'Unexpected portable update consent receipt' }
+          $consent | ConvertTo-Json -Depth 6 | Set-Content "$export/portable-consent.json" -Encoding utf8NoBOM
           $setup = Join-Path $folder ("prismglass-desktop-{0}-{1}-setup.exe" -f $r.version,$r.build)
           $file = Get-Item -LiteralPath $setup
           Copy-Item -LiteralPath $setup -Destination $export
