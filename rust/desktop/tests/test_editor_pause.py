@@ -1,6 +1,8 @@
 """Test the embedded editor's real frame loop without a desktop or real wallpaper.
 Run: python rust/desktop/tests/test_editor_pause.py [path-to-chromium]
+Set PRISM_TEST_CPU_THROTTLE=4 to simulate a slower CI scheduler.
 """
+import os
 import sys
 
 from playwright.sync_api import sync_playwright
@@ -8,75 +10,122 @@ from playwright.sync_api import sync_playwright
 from test_material_pixels import wallpaper
 from test_workspace_lamps import ORIGIN, resource
 
+STATS = """()=>{const w=document.getElementById('glass-editor')?.contentWindow;
+    const l=w?.GlassLab,s=l?.getState();
+    return s?.ready ? [l.stats.frames,l.stats.sceneUploads,s.options.motion,s.options.interaction,
+        !!s.framePending,w.document.getElementById('reduce-motion').checked] : null;}"""
+
 
 def verify(browser):
-    page = browser.new_page(viewport={"width":700,"height":480})
+    page = browser.new_page(viewport={"width": 700, "height": 480})
+    throttle = int(os.environ.get("PRISM_TEST_CPU_THROTTLE", "1"))
+    if throttle > 1:
+        page.context.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": throttle})
+
     def serve(r):
-        if r.request.url.startswith(ORIGIN+"wallpaper.png?"):
+        if r.request.url.startswith(ORIGIN + "wallpaper.png?"):
             return r.fulfill(content_type="image/png", body=wallpaper())
         return resource(r)
-    page.route("**/*",serve)
+
+    page.route("**/*", serve)
     page.add_init_script("""window.chrome ??= {}; window.chrome.webview = new EventTarget();
-        window.chrome.webview.postMessage=()=>{};""")
-    page.goto(ORIGIN+"workspace.html")
-    page.wait_for_function("typeof window.PrismWorkspace==='object'")
+        window.chrome.webview.postMessage=()=>{};
+        if(window===top){
+            const raf=requestAnimationFrame.bind(window), held=[];
+            window.requestAnimationFrame=callback=>raf(t=>{
+                if(window.holdWorkspaceRaf)held.push(callback);else callback(t);
+            });
+            window.releaseWorkspaceRaf=()=>{
+                window.holdWorkspaceRaf=false;
+                held.splice(0).forEach(raf);
+            };
+        }""")
+    page.goto(ORIGIN + "workspace.html")
+    page.wait_for_function("typeof window.PrismWorkspace==='object'", polling=40)
     page.evaluate("""()=>{ const send=PrismWorkspace.receive;
         send({type:'layout',theme:'Sky',width:700,height:480,wallpaper:42,paused:false});
         send({type:'settings',snapshot:{theme:'Sky',glassStyle:'I',glassOpacity:100,reducedMotion:false,manualPaused:false}});
         send({type:'page',page:'settings',section:'glass'}); }""")
-    page.wait_for_function("document.getElementById('glass-editor')?.contentWindow?.GlassLab?.getState()?.ready===true")
-    def stats():
-        return page.evaluate("""()=>{const l=document.getElementById('glass-editor').contentWindow.GlassLab;
-            return [l.stats.frames,l.stats.sceneUploads,l.getState().options.motion,l.getState().options.interaction]}""")
-    def set_flags(reduced=False,manual=False,paused=False):
+
+    def set_flags(reduced=False, manual=False, paused=False):
         page.evaluate("""([reduced,manual,pause])=>{
            PrismWorkspace.receive({type:'layout',theme:'Sky',width:700,height:480,wallpaper:42,paused:pause});
            PrismWorkspace.receive({type:'settings',snapshot:{theme:'Sky',glassStyle:'I',glassOpacity:100,
-              reducedMotion:reduced,manualPaused:manual}}); }""",[reduced,manual,paused])
-    def sample(after=500):
-        # Count renderer submissions/uploads, not browser repaint or hardware time.
-        page.wait_for_timeout(300)
-        a=stats()
-        page.wait_for_timeout(after)
-        b=stats()
-        return (b[0]-a[0],b[1]-a[1]),b[2:]
+              reducedMotion:reduced,manualPaused:manual}}); }""", [reduced, manual, paused])
+
+    def wait_idle(label, before):
+        try:
+            # Timer polling is intentional: one scenario throttles only parent RAF.
+            page.wait_for_function(f"""before=>{{ const s=({STATS})();
+                return s&&s[0]>before&&!s[2]&&s[3]===0&&!s[4]&&s[5]; }}""", arg=before, polling=40)
+        except Exception as error:
+            raise AssertionError(f"{label}: not idle (before={before}; current={page.evaluate(STATS)})") from error
+
+    def check_idle(label, before):
+        wait_idle(label, before)
+        a = page.evaluate(STATS)
+        page.wait_for_timeout(500)
+        b = page.evaluate(STATS)
+        delta = [b[0] - a[0], b[1] - a[1]]
+        assert delta == [0, 0] and b[2:] == [False, 0, False, True], (label, delta, b)
+        print(f"{label}: 0 frames / 0 uploads in 500 ms", flush=True)
+
     def check_running():
-        page.wait_for_function("""()=>{const l=document.getElementById('glass-editor')?.contentWindow?.GlassLab;
-            return l?.getState()?.ready && l.stats.frames>0 && l.getState().options.motion;}""")
-        delta,options=sample()
-        assert min(delta)>0 and options==[True,1],(delta,options)
+        ready = f"()=>{{const s=({STATS})();return s&&s[2]&&s[3]===1&&!s[5];}}"
+        page.wait_for_function(ready, polling=40)
+        a = page.evaluate(STATS)
+        page.wait_for_function(f"""([frames,uploads])=>{{const s=({STATS})();
+            return s&&s[0]>frames&&s[1]>uploads&&s[2]&&s[3]===1&&!s[5];}}""", arg=a[:2], polling=40)
+
     check_running()
-    for kind in ["reduced", "manual", "runtime-pause"]:
-        set_flags(kind=="reduced",kind=="manual",kind=="runtime-pause")
-        delta,options=sample()
-        print(f"{kind}: {delta[0]} frames / {delta[1]} uploads in 500 ms; motion,interaction={options}",flush=True)
-        assert delta==(0,0) and options==[False,0], f"visible embedded editor ignored {kind}"
-        # User can edit while animation is stopped; repaint once without starting an idle loop.
-        frame=page.frame_locator("#glass-editor")
-        frame.locator("#edit-preset").select_option("F")
-        assert frame.locator("#preview-panel").get_attribute("data-glass-preset")=="F"
-        assert sample()[0]==(0,0)
+    frame = page.frame_locator("#glass-editor")
+    for index, kind in enumerate(["reduced", "manual", "runtime-pause"]):
+        a = page.evaluate(STATS)[0]
+        set_flags(kind == "reduced", kind == "manual", kind == "runtime-pause")
+        check_idle(kind, a)
+        # A real change must paint once, then return to 0 frames and 0 uploads.
+        a = page.evaluate(STATS)[0]
+        preset = "F" if index % 2 == 0 else "G"
+        frame.locator("#edit-preset").select_option(preset)
+        assert frame.locator("#preview-panel").get_attribute("data-glass-preset") == preset
+        check_idle(f"{kind} after preset edit", a)
         set_flags()
         check_running()
+
+    # Emulate the parent no longer forwarding a change (occluded or throttled
+    # WebView); prove the editor actually responds without its parent RAF.
+    page.evaluate("holdWorkspaceRaf=true")
+    a = page.evaluate(STATS)[0]
     page.emulate_media(reduced_motion="reduce")
-    assert sample()==((0,0),[False,0])
-    print("OS reduced motion: 0 frames / 0 uploads; dynamic preview disabled.")
+    frame.locator("body").evaluate("""el=>{if(!el.ownerDocument.defaultView.matchMedia(
+        '(prefers-reduced-motion: reduce)').matches)throw Error('Missing child MQL change');}""")
+    check_idle("OS reduced motion (parent RAF held)", a)
     page.emulate_media(reduced_motion="no-preference")
     check_running()
-    frame=page.frame_locator("#glass-editor")
+    page.evaluate("releaseWorkspaceRaf()")
+
+    a = page.evaluate(STATS)[0]
     frame.locator("#reduce-motion").press("Space")
+    check_idle("local reduce motion", a)
+    # A host pause and an OS pause must not overwrite an explicit local choice.
+    a = page.evaluate(STATS)[0]
     set_flags(manual=True)
-    assert sample()==((0,0),[False,0])
+    check_idle("local reduce motion + host pause", a)
+    a = page.evaluate(STATS)[0]
     set_flags()
+    check_idle("local reduce motion after host resume", a)
+    page.emulate_media(reduced_motion="reduce")
+    page.emulate_media(reduced_motion="no-preference")
     assert frame.locator("#reduce-motion").is_checked()
-    assert sample()==((0,0),[False,0]), "host overrode the local reduce-motion choice"
+    frame.locator("#reduce-motion").press("Space")
+    check_running()
     print("Unpause resumed only eligible animation; static edits and local reduce-motion preference survived.")
     page.close()
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     with sync_playwright() as pw:
-        browser=pw.chromium.launch(executable_path=sys.argv[1] if sys.argv[1:] else None,headless=True,
+        browser = pw.chromium.launch(executable_path=sys.argv[1] if sys.argv[1:] else None,headless=True,
             args=["--use-gl=angle","--use-angle=swiftshader","--enable-unsafe-swiftshader"])
         verify(browser)
         browser.close()
