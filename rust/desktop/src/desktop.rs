@@ -1,20 +1,19 @@
+#[cfg(test)]
+use std::{io::Write, thread, time::Duration};
+#[cfg(test)]
+use windows::Win32::Foundation::ERROR_ACCESS_DENIED;
 use std::{
     ffi::OsString,
     fs,
-    io::Write,
     path::{Path, PathBuf},
     process::{Child, Command},
     rc::Rc,
-    thread,
-    time::Duration,
 };
 
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use windows::{
     Win32::{
-        Foundation::{
-            ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, HWND, WIN32_ERROR,
-        },
+        Foundation::HWND,
         Graphics::Gdi::{
             DISPLAY_DEVICEW, EnumDisplayDevicesW, GetMonitorInfoW, HMONITOR,
             MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
@@ -38,44 +37,10 @@ use crate::{
     dock::{Edge, Layout, Rect, Slot},
 };
 
-pub fn save_json(target: &Path, data: &serde_json::Value) -> Result<()> {
-    let directory = target.parent().ok_or("Settings directory is unavailable")?;
-    fs::create_dir_all(directory)?;
-    let mut file = tempfile::NamedTempFile::new_in(directory)?;
-    serde_json::to_writer_pretty(&mut file, data)?;
-    file.write_all(b"\n")?;
-    file.as_file().sync_all()?;
-    persist_json(file, target)
-}
-
-fn persist_json(mut file: tempfile::NamedTempFile, target: &Path) -> Result<()> {
-    let mut backoff = [10, 20, 40, 80, 150].into_iter();
-    loop {
-        let failure = match file.persist(target) {
-            Ok(_) => return Ok(()),
-            Err(failure) => failure,
-        };
-        // Win32 can return access denied if a reader omits FILE_SHARE_DELETE.
-        let code = failure
-            .error
-            .raw_os_error()
-            .map(|code| WIN32_ERROR(code as u32));
-        let blocked = matches!(
-            code,
-            Some(ERROR_ACCESS_DENIED | ERROR_LOCK_VIOLATION | ERROR_SHARING_VIOLATION)
-        );
-        let (true, Some(delay)) = (blocked, backoff.next()) else {
-            return Err(format!(
-                "Could not replace settings file {}: {}",
-                target.display(),
-                failure.error
-            )
-            .into());
-        };
-        file = failure.file;
-        thread::sleep(Duration::from_millis(delay));
-    }
-}
+pub use crate::settings_file::save_json;
+pub(super) use crate::settings_file::save_bytes;
+#[cfg(test)]
+use crate::settings_file::persist_json;
 
 pub fn stable_key(value: &str) -> u64 {
     value.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {

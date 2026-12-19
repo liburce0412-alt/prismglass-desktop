@@ -93,7 +93,7 @@ use crate::{
 
 const LAYER_CLASS: PCWSTR = w!("PrismGlassRustDesktopLayer");
 const STILL_CLASS: PCWSTR = w!("PrismGlassRustStaticMask");
-use prismglass_shelf::{TOP_SURFACE, reserve_top_surface};
+use prismglass_shelf::{TOP_SURFACE, reserve_top_surface_at};
 const FOCUS: u32 = WM_APP + 22;
 const TIMER: usize = 1;
 const INPUT_WAKE_MS: u32 = 1;
@@ -1546,6 +1546,7 @@ impl Screen {
                 self.draw_dock(gfx, theme, true)?;
                 self.dock.show()?;
             }
+            self.position_top()?;
             let top_ready = self.settings.top_bar && self.shelf_clears(self.panel.region);
             if top_ready {
                 self.draw_top_bar(gfx, theme, visual, 0, true)?;
@@ -1697,8 +1698,21 @@ impl Screen {
     }
 
     fn shelf_clears(&self, region: Rect) -> bool {
-        // GDI's exclusive region bottom includes the extra pixel in set_panel_region.
-        reserve_top_surface(self.top_bar.window.0, pixels(region).bottom.saturating_add(1)).is_ok()
+        self.shelf_clears_at(region, 0, 0)
+    }
+
+    fn shelf_clears_at(&self, region: Rect, dx: i32, dy: i32) -> bool {
+        let visible = pixels(region);
+        let x = self.top_bar.bounds.left.saturating_add(dx);
+        let y = self.top_bar.bounds.top.saturating_add(dy);
+        // Keep the exclusive right and bottom in sync with CreateRoundRectRgn.
+        let at = RECT {
+            left: x.saturating_add(visible.left),
+            top: y.saturating_add(visible.top),
+            right: x.saturating_add(visible.right).saturating_add(1),
+            bottom: y.saturating_add(visible.bottom).saturating_add(1),
+        };
+        reserve_top_surface_at(self.top_bar.window.0, at).is_ok()
     }
 
     fn update_panel(

@@ -6,6 +6,10 @@ mod startup;
 mod backdrop_policy;
 #[cfg(any(windows, test))]
 mod backdrop_refresh;
+#[cfg(any(windows, test))]
+mod appearance_file;
+#[cfg(any(windows, test))]
+mod settings_file;
 
 #[cfg(windows)]
 mod addons;
@@ -17,7 +21,7 @@ mod app_center;
 mod apps;
 #[cfg(windows)]
 mod backlight;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod calculator;
 #[cfg(windows)]
 mod desktop;
@@ -72,7 +76,7 @@ mod window;
 #[cfg(windows)]
 mod window_recovery;
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[cfg(windows)]

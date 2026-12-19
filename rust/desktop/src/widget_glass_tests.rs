@@ -259,6 +259,7 @@ fn isolated_widget_gpu_backdrops() -> Result<()> {
         condition: "多云".into(),
         status: "固定样例",
         source: String::new(),
+        sample_local: None,
         temperature: Some(15.),
         high: Some(17.),
         low: Some(9.),

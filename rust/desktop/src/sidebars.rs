@@ -2009,7 +2009,11 @@ impl SidebarData {
                     .temperature
                     .map_or_else(String::new, |x| format!("{x:.0}°  "));
                 self.temperature = temp.trim_end().into();
-                self.weather_meta = format!("{} · {}", w.source, w.status);
+                self.weather_meta = if w.source.is_empty() {
+                    w.timed_status()
+                } else {
+                    format!("{} · {}", w.source, w.timed_status())
+                };
                 self.weather_brief = if (w.ready || w.expired) && w.temperature.is_some() {
                     let city = w.city.split(" · ").next().unwrap_or("天气");
                     let prefix = if w.expired { "上次 · " } else { "" };

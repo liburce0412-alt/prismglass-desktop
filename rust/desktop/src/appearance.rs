@@ -9,7 +9,7 @@ use windows::{
 use crate::{
     Result,
     addons::{CursorMode, PointerTheme},
-    desktop::save_json,
+    desktop::save_bytes,
     graphics::{GLASS_STYLES, OpticalMaterial},
 };
 
@@ -51,7 +51,7 @@ mod tests {
         let root = dir.path();
         assert_eq!(Appearance::load(root).unwrap().sides("new"), [true; 4]);
         let data = json!({"theme":"Sky","sidebars":{"screen1":{"left":false,"rightAutoHide":false}},"glassStrength":999,"future":{"care":2}});
-        save_json(&root.join("appearance.json"), &data).unwrap();
+        crate::desktop::save_json(&root.join("appearance.json"), &data).unwrap();
         let mut prefs = Appearance::load(root).unwrap();
         assert_eq!(prefs.strength, 1.);
         assert_eq!(prefs.sides("screen1"), [false, true, true, false]);
@@ -110,9 +110,8 @@ impl Appearance {
 
     pub fn load(root: &Path) -> Result<Self> {
         let file = root.join("appearance.json");
-        let data = match fs::read(&file) {
-            Ok(bytes) if bytes.len() <= 1_048_576 => serde_json::from_slice(&bytes)?,
-            Ok(_) => return Err("桌面外观设置文件超过 1 MiB".into()),
+        let data = match fs::File::open(&file) {
+            Ok(source) => crate::appearance_file::decode(source)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
             Err(error) => return Err(error.into()),
         };
@@ -120,7 +119,7 @@ impl Appearance {
     }
 
     pub fn save(&self, root: &Path) -> Result<()> {
-        save_json(&root.join("appearance.json"), &self.data)
+        save_bytes(&root.join("appearance.json"), &crate::appearance_file::encode(&self.data)?)
     }
 
     pub fn theme(&self) -> crate::startup::Theme {
@@ -137,7 +136,7 @@ impl Appearance {
         } else {
             "Astro"
         });
-        save_json(&root.join("appearance.json"), &next)?;
+        save_bytes(&root.join("appearance.json"), &crate::appearance_file::encode(&next)?)?;
         self.data = next;
         Ok(())
     }

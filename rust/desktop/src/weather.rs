@@ -9,9 +9,11 @@ use std::{
 };
 
 use chrono::DateTime;
+#[cfg(test)]
+use prismglass_weather::Source;
 use prismglass_display::chrome;
 use prismglass_weather::{
-    Forecast, Icon, Place, Reading, Source, State, WeatherClient, now_ms, read_cached,
+    Forecast, Icon, Place, Reading, State, WeatherClient, now_ms, read_cached,
 };
 use prismglass_widgets::{Daylight, WeatherSky, WeatherTile};
 use windows::{
@@ -153,7 +155,7 @@ pub(crate) fn sidebar_weather(root: &Path) -> Result<Option<serde_json::Value>> 
     Ok(Some(
         serde_json::json!({"ready":reading.ready, "stale":reading.stale, "location":city.name(),
         "temp":sample.map(|s|s.temp), "high":sample.and_then(|s|s.high),"low":sample.and_then(|s|s.low),
-        "code":code, "isDay":sample.and_then(|s|s.is_day), "source":sample.map(source_label),
+        "code":code, "isDay":sample.and_then(|s|s.is_day), "source":sample.map(Forecast::source_label),
         "updatedAt":sample.map(|s|s.updated_at), "utcOffsetSeconds":sample.map(|s|s.utc_offset_seconds),
         "reason":if reading.ready {""} else {status(&reading)}}),
     ))
@@ -181,18 +183,6 @@ fn daylight(city: &Place, reading: &Reading) -> Option<Daylight> {
         expires_ms,
         utc_offset_seconds: sample.utc_offset_seconds,
     })
-}
-
-fn source_label(sample: &Forecast) -> String {
-    match sample.source {
-        Source::MsnWeather => sample.provider.as_ref().map_or_else(
-            || "微软天气".to_owned(),
-            |provider| format!("微软天气 · {provider}"),
-        ),
-        Source::CmaGrapes => "CMA GRAPES · Open-Meteo".into(),
-        Source::OpenMeteo => "Open-Meteo".into(),
-        Source::SevenTimer => "7Timer! · NOAA GFS".into(),
-    }
 }
 
 fn kind(icon: Icon) -> (WeatherSky, &'static str) {
@@ -227,7 +217,8 @@ fn tile(city: &Place, reading: &Reading) -> WeatherTile {
             State::Expired => "缓存已过期",
             State::Unavailable => "暂无天气数据",
         },
-        source: forecast.map(source_label).unwrap_or_default(),
+        source: forecast.map(Forecast::source_label).unwrap_or_default(),
+        sample_local: forecast.and_then(Forecast::sample_local_label),
         temperature: forecast.map(|sample| sample.temp),
         high: forecast.and_then(|sample| sample.high),
         low: forecast.and_then(|sample| sample.low),
@@ -265,7 +256,7 @@ fn summary(city: &Place, reading: &Reading) -> String {
     let Some(sample) = &reading.forecast else {
         return format!("{}\r\n{}", city.name(), state);
     };
-    let source = source_label(sample);
+    let source = sample.source_label();
     let (_, conditions) = kind(sample.icon);
     let conditions = sample.condition_text.as_deref().unwrap_or(conditions);
     let humidity = sample
@@ -571,12 +562,12 @@ impl View {
                     white,
                     false,
                 );
-                label(217, 28, &source_label(sample), 15, white, true);
+                label(217, 28, &sample.source_label(), 15, white, true);
                 let time = |ms| timestamp(ms, sample.utc_offset_seconds);
                 label(
                     250,
                     23,
-                    &format!("观测  {}", time(sample.updated_at)),
+                    &format!("数据时间  {}", time(sample.updated_at)),
                     14,
                     mist,
                     false,

@@ -209,6 +209,10 @@ impl Screen {
         let anchor = self.top_anchor();
         let (dx, dy) = (at.x - anchor.x, at.y - anchor.y);
         if dx != 0 || dy != 0 {
+            if self.top_bar_visible && !self.shelf_clears_at(self.panel.region, dx, dy) {
+                // Busy rail: keep the current visible position and retry next frame.
+                return Ok(());
+            }
             let bounds = &mut self.top_bar.bounds;
             unsafe {
                 SetWindowPos(
