@@ -528,9 +528,7 @@ impl State {
         let mut next = tempfile::NamedTempFile::new_in(&self.root)?;
         serde_json::to_writer(&mut next, &self.data).map_err(io::Error::other)?;
         next.as_file().sync_all()?;
-        next.persist(self.root.join("widgets.json"))
-            .map_err(|error| error.error)?;
-        Ok(())
+        replace_widgets_file(next, &self.root.join("widgets.json"), std::thread::sleep)
     }
 
     pub(crate) fn edit(
@@ -618,6 +616,59 @@ pub(crate) fn parse_date(value: &str) -> Option<NaiveDate> {
     (value.len() == 10 && (1900..=2100).contains(&date.year())).then_some(date)
 }
 
+fn replace_widgets_file(
+    mut file: tempfile::NamedTempFile,
+    target: &Path,
+    mut wait: impl FnMut(std::time::Duration),
+) -> io::Result<()> {
+    // Keep the flushed temp file and never unlink the old snapshot.
+    let mut delays = [10, 20, 40, 80, 150].into_iter();
+    loop {
+        match file.persist(target) {
+            Ok(_) => return Ok(()),
+            Err(failure) => {
+                let Some(delay) = delays.next().filter(|_| may_retry_replacement(target, &failure.error)) else {
+                    return Err(failure.error);
+                };
+                file = failure.file;
+                wait(std::time::Duration::from_millis(delay));
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn may_retry_replacement(_: &Path, _: &io::Error) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn may_retry_replacement(target: &Path, error: &io::Error) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    let is_sharing = |error: &io::Error| {
+        error.raw_os_error().is_some_and(|code| {
+            code as u32 == ERROR_SHARING_VIOLATION.0 || code as u32 == ERROR_LOCK_VIOLATION.0
+        })
+    };
+    if is_sharing(error) {
+        return true;
+    }
+    if error.raw_os_error() != Some(ERROR_ACCESS_DENIED.0 as i32) {
+        return false;
+    }
+    // MoveFileEx can report ACCESS_DENIED instead of SHARING_VIOLATION.
+    // Request DELETE access without deleting anything. Retry only if this
+    // probe confirms a conflicting handle, not for ACL/readonly failures.
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    const SHARE_ALL: u32 = 1 | 2 | 4; // FILE_SHARE_READ | WRITE | DELETE
+    fs::OpenOptions::new()
+        .access_mode(DELETE_ACCESS)
+        .share_mode(SHARE_ALL)
+        .open(target)
+        .is_err_and(|open_error| is_sharing(&open_error))
+}
+
 pub(crate) fn valid_title(title: &str) -> bool {
     !title.trim().is_empty()
         && title.encode_utf16().count() <= 120
@@ -703,6 +754,48 @@ pub(crate) fn illumination(timestamp: f64) -> (f64, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn widget_config_replacement_retries_real_share_conflicts_without_losing_flushed_data() -> io::Result<()> {
+        use std::{io::Write, os::windows::fs::OpenOptionsExt};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("widgets.json");
+        let previous = br#"{"value":"previous"}"#;
+        let update = br#"{"value":"updated"}"#;
+        fs::write(&path, previous)?;
+        let reader = || fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&path);
+        let make = || -> io::Result<tempfile::NamedTempFile> {
+            let mut pending = tempfile::NamedTempFile::new_in(dir.path())?;
+            pending.write_all(update)?;
+            pending.as_file().sync_all()?;
+            Ok(pending)
+        };
+
+        let hold = reader()?;
+        let mut attempts = 0;
+        let denied = replace_widgets_file(make()?, &path, |_| {
+            attempts += 1;
+            assert_eq!(fs::read(&path).unwrap(), previous);
+        });
+        assert!(denied.is_err());
+        assert_eq!(attempts, 5, "persistent sharing must be retried, then bounded");
+        assert_eq!(fs::read(&path)?, previous);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1, "failed temp file leaked");
+        drop(hold);
+
+        let mut hold = Some(reader()?);
+        let mut attempts = 0;
+        replace_widgets_file(make()?, &path, |_| {
+            attempts += 1;
+            assert_eq!(fs::read(&path).unwrap(), previous);
+            drop(hold.take().expect("one actual rename conflict before release"));
+        })?;
+        assert_eq!(attempts, 1);
+        assert_eq!(fs::read(&path)?, update);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1, "retry temp file leaked");
+        Ok(())
+    }
 
     #[test]
     fn sidebar_tasks_toggle_remove_and_reopen_with_duplicate_titles() -> io::Result<()> {

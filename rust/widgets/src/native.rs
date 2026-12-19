@@ -175,6 +175,8 @@ enum Command {
     Personal(personal::Page),
     Show(Kind),
     Toggle(Kind),
+    #[cfg(test)]
+    Lifecycle(bool, Kind, mpsc::SyncSender<io::Result<()>>),
     ToggleAutoHide(Kind),
     LockLayout(bool),
     Settings {
@@ -856,11 +858,26 @@ impl Host {
 
     fn toggle(&mut self, kind: Kind) -> io::Result<()> {
         if self.enabled(kind) {
-            self.hide(kind)
+            // Keep the HWND visible if its saved setting cannot be replaced.
+            self.state.edit(|data| {
+                if let Some(layout) = data.layouts.get_mut(&kind) {
+                    layout.visible = false;
+                }
+                if kind == Kind::Tide && data.tide.running() {
+                    data.tide.toggle(now());
+                }
+                Ok(())
+            })?;
+            self.hide(kind);
         } else {
-            self.show(kind)?;
+            let previous = self.state.data.clone();
+            if let Err(error) = self.show(kind).and_then(|()| self.state.save()) {
+                self.hide(kind);
+                self.state.data = previous;
+                self.schedule();
+                return Err(error);
+            }
         }
-        self.state.save()?;
         self.update_manager();
         self.schedule();
         Ok(())
@@ -1384,6 +1401,11 @@ impl Host {
                 }
             }
             Command::Toggle(kind) => self.toggle(kind)?,
+            #[cfg(test)]
+            Command::Lifecycle(show, kind, reply) => {
+                let result = self.handle(if show { Command::Show(kind) } else { Command::Toggle(kind) });
+                let _ = reply.send(result);
+            }
             Command::ToggleAutoHide(kind) => {
                 self.state.edit(|data| {
                     if !data.auto_hide.remove(&kind) {
