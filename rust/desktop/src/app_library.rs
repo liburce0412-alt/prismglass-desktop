@@ -368,11 +368,8 @@ fn origin_args<'a>(basename: &str, args: &'a str) -> &'a str {
 }
 
 fn identity(path: &Path, args: &str) -> String {
-    let canonical = path
-        .is_absolute()
-        .then(|| path.canonicalize().ok())
-        .flatten();
-    let path_key = canonical.as_deref().unwrap_or(path).to_string_lossy();
+    let canonical = crate::catalog_selection::identity_path(path);
+    let path_key = canonical.to_string_lossy();
     let raw = path_key
         .trim_start_matches(r"\\?\")
         .replace('/', "\\")
@@ -1117,13 +1114,19 @@ mod tests {
             discover_entry(imported.clone()).is_none(),
             "stale picker target was accepted"
         );
+        let mut lib = Library::load(&state).unwrap();
         let catalog = discover(&lib.added);
-        assert!(
-            catalog.iter().any(|e| e.id == previous.id && !e.available),
-            "a vanished historical import must remain repairable"
+        let vanished = catalog
+            .iter()
+            .find(|entry| entry.path == imported)
+            .expect("a vanished historical import must remain visible in the catalog");
+        assert!(!vanished.available, "the vanished import must not be launched");
+        assert_eq!(
+            vanished.id, previous.id,
+            "a vanished historical import must keep its ID when reopened and repaired"
         );
         let replacement = discover_entry(wrong.clone()).unwrap();
-        lib.apply_pick(&catalog, Some(&previous), &replacement)
+        lib.apply_pick(&catalog, Some(vanished), &replacement)
             .unwrap();
         lib.save(&state).unwrap();
         let reopened = Library::load(&state).unwrap();

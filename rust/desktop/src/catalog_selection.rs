@@ -1,5 +1,42 @@
 //! File-picker policy shared by both native and web application center entry points.
-use std::path::Path;
+use std::{
+    borrow::Cow,
+    path::{Component, Path, PathBuf},
+};
+
+pub(crate) fn identity_path(path: &Path) -> Cow<'_, Path> {
+    resolve_identity_path(path, |path| path.canonicalize().ok())
+}
+
+fn resolve_identity_path(
+    path: &Path,
+    mut canonicalize: impl FnMut(&Path) -> Option<PathBuf>,
+) -> Cow<'_, Path> {
+    if !path.is_absolute() {
+        return Cow::Borrowed(path);
+    }
+    if let Some(full) = canonicalize(path) {
+        return Cow::Owned(full);
+    }
+    // A disappeared import must keep its old identity when its path used a
+    // short directory name or a junction. Resolve the existing prefix even
+    // when Windows cannot open the whole path anymore.
+    for ancestor in path.ancestors().skip(1) {
+        let Ok(suffix) = path.strip_prefix(ancestor) else {
+            break;
+        };
+        if !suffix
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        {
+            break;
+        }
+        if let Some(prefix) = canonicalize(ancestor) {
+            return Cow::Owned(prefix.join(suffix));
+        }
+    }
+    Cow::Borrowed(path)
+}
 
 pub(crate) fn item_title(path: &Path, is_directory: bool) -> Option<String> {
     // The catalog keeps the basename of directories (including any dots).
@@ -31,6 +68,61 @@ pub(crate) fn validate_repair<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_import_resolves_the_same_alias_prefix_as_the_live_file() {
+        let root = tempfile::tempdir().unwrap();
+        let alias = root.path().join("RUNNER~1");
+        let canonical = root.path().join("runneradmin");
+        let suffix = Path::new("nested").join("作品.v2");
+        let input = alias.join(&suffix);
+        let original = canonical.join(suffix);
+        let resolve = |path: &Path, live| {
+            if live && path == input {
+                Some(original.clone())
+            } else if path == alias {
+                Some(canonical.clone())
+            } else {
+                None
+            }
+        };
+        let before = resolve_identity_path(&input, |p| resolve(p, true));
+        let after = resolve_identity_path(&input, |p| resolve(p, false));
+        assert_eq!(before, original);
+        assert_eq!(after, before, "a vanished import changed identity prefix");
+        assert_eq!(resolve_identity_path(&input, |_| None), input);
+        let shell = Path::new(r"shell:AppsFolder\Fixture!App");
+        assert_eq!(
+            resolve_identity_path(shell, |_| panic!("not a file path")),
+            shell
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn removed_file_or_folder_behind_a_live_symlink_keeps_the_real_identity_path() {
+        use std::{fs, os::unix::fs::symlink};
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        let alias = root.path().join("alias");
+        fs::create_dir_all(real.join("empty.v2")).unwrap();
+        fs::write(real.join("empty.v2/selected.txt"), b"fixture").unwrap();
+        symlink(&real, &alias).unwrap();
+        let folder = alias.join("empty.v2");
+        let file = folder.join("selected.txt");
+        let original_file = identity_path(&file).into_owned();
+        let original_folder = identity_path(&folder).into_owned();
+        assert_ne!(original_file, file);
+
+        fs::remove_file(&file).unwrap();
+        assert!(!selection_exists(&file));
+        assert_eq!(identity_path(&file), original_file);
+        fs::remove_dir(&folder).unwrap();
+        assert!(!selection_exists(&folder));
+        assert_eq!(identity_path(&folder), original_folder);
+        assert_eq!(identity_path(&file), original_file);
+    }
+
     #[test]
     fn selected_file_and_dotted_directory_keep_distinct_names_and_missing_paths_fail() {
         let root = tempfile::tempdir().unwrap();
