@@ -21,7 +21,13 @@ pub fn link(bin: &str) {
         cmd.args(["/nologo", "/fo", "desktop.res", "desktop.rc"]);
         cmd
     } else {
-        let mut cmd = Command::new("windres.exe");
+        println!("cargo:rerun-if-env-changed=WINDRES");
+        let default = if cfg!(windows) {
+            "windres.exe"
+        } else {
+            "x86_64-w64-mingw32-windres"
+        };
+        let mut cmd = Command::new(env::var_os("WINDRES").unwrap_or_else(|| default.into()));
         cmd.args(["-i", "desktop.rc", "-O", "coff", "-o", "desktop.o"]);
         cmd
     };
