@@ -98,3 +98,9 @@
 
 - [Windows CI 50515927533](https://github.com/liburce0412-alt/prismglass-desktop/actions/runs/50515927533)：候选树对应本地 ce3b33c。Windows 所选原生测试及异地打包启动身份均通过，安装快捷方式步骤旧比较失败。在私有非输入测试桌面对 24 款组件逐项真实 Show→Hide→Show 并重开配置；使用合成数据，未读取真实屏幕或硬件，不能代表 24 项实机全通过。
 **P13 取消复验：** 固定 2.0.1 在取消时终止自己的识别子进程。旧 Rust 只丢弃结果接收器，识别子进程仍会运行，浏览器立即允许重试。运行 `python -B rust/desktop/tests/test_ocr_cancel.py <chromium>` 可在合成 WebView 主机下核验按钮与重试，运行 `cargo test --locked -p prismglass-desktop --bin prismglass-desktop -- recognition_job::` 可检查取消唤醒、拒绝同代迟到结果和新请求恢复。Windows 的 `local_tools::tests::cancel_owned_ocr_child_and_retry_with_a_new_job` 只启动本测试二进制作为可控子进程，不获取屏幕或调用 NPU。进程级结果以相应 Windows 运行检查为准。
+
+### 实际 CI 证据：不要跨源码沿用绿灯
+
+- [旧候选 fffceb7 的 Windows job](https://github.com/liburce0412-alt/prismglass-desktop/actions/runs/50518418173/job/155878070929) 已真实通过所选 Windows 原生测试、异地解包的构建身份与默认关闭更新、Inno 的隔离全新安装／读回 Start 菜单快捷方式／文件校验／卸载，以及独立 Unicode 快捷方式正反夹具。该轮 Linux 模型通过但浏览器编辑器步骤失败，不能称整轮通过。[旧候选的 Windows CI ZIP](https://github.com/liburce0412-alt/prismglass-desktop/actions/runs/50518418173/artifacts/17322047845) 不是新的修复版，不是正式发布，也未证明真实显示器条件。
+- 已重建的候选修正了编辑器自身系统减弱动效的延迟判定。真实 Chromium 的子页可在父页 RAF 暂停时响应 OS；测试观察器使用独立时钟，仍要求每个 500ms 静止区间没有任何额外帧或纹理上传。24 小组件用例在确切原生命令收据后分别读窗口与磁盘状态，另有真实 Windows 文件占用夹具检查失败保留、释锁后成功。复验须看新候选同一运行，不用上轮绿灯填当前空白。
+- 新 [合成便携程序预览](../rust/desktop/tests/PackagedPreview.md) 会实际启动稳定启动器、确认两次图形提交和自己的 HWND 重播。成功仅说明隔离的预览可见模式，不能替换完整 Windows 宿主、多显示器、功耗或 NPU 的设备证据。
