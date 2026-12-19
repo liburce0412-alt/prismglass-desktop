@@ -218,11 +218,25 @@ impl Catalog {
         })
     }
 
-    pub(super) fn show(&mut self, browser: &Browser) -> Result<()> {
-        if self.revision == 0 && self.scan.is_none() {
+    pub(super) fn show(&mut self, root: &Path, browser: &Browser) -> Result<()> {
+        if self.reload_changed(root, browser)? || self.revision == 0 && self.scan.is_none() {
             return self.refresh(browser);
         }
         self.send(browser)
+    }
+
+    fn reload_changed(&mut self, root: &Path, browser: &Browser) -> Result<bool> {
+        if !self.library.reload_changed(root)? {
+            return Ok(false);
+        }
+        // Old IDs and revision must not be offered during the replacement scan.
+        self.scan = None;
+        self.drag = None;
+        self.entries.clear();
+        self.icons.clear();
+        self.revision += 1;
+        self.send(browser)?;
+        Ok(true)
     }
 
     pub(super) fn cancel_drag(&mut self) {
@@ -361,7 +375,7 @@ impl Catalog {
         &mut self,
         root: &Path,
         browser: &Browser,
-        lib: Library,
+        mut lib: Library,
         refresh: bool,
     ) -> Result<()> {
         lib.save(root)?;
@@ -459,7 +473,7 @@ impl Catalog {
                     lib.aliases.insert(id.into(), name(msg, 256, true)?);
                 } else {
                     lib.excluded.insert(id.into());
-                    lib.added.retain(|p| p != &entry.path);
+                    lib.forget_path(&entry.path);
                     lib.aliases.remove(id);
                     lib.locations.remove(id);
                     lib.assignments.remove(id);
@@ -536,6 +550,7 @@ impl Workspace {
         let target = msg["target"].as_str().unwrap_or("");
         let cmd = msg["command"].as_str().ok_or("缺少操作")?;
         if cmd == "refresh" {
+            catalog.reload_changed(root, browser)?;
             return catalog.refresh(browser);
         }
         if cmd == "dragEnd" {
@@ -621,24 +636,9 @@ impl Workspace {
                 else {
                     return Ok(());
                 };
-                let entry = library::discover_entry(path.clone()).ok_or("无法读取入口")?;
+                let entry = library::discover_entry(path).ok_or("无法读取入口")?;
                 let mut lib = catalog.library.clone();
-                if let Some(old) = old {
-                    lib.excluded.insert(id.to_owned());
-                    lib.added.retain(|saved| saved != &old.path);
-                    for map in [&mut lib.aliases, &mut lib.assignments, &mut lib.locations] {
-                        if let Some(value) = map.remove(id) {
-                            map.insert(entry.id.clone(), value);
-                        }
-                    }
-                    for key in lib.order.iter_mut().filter(|key| key.as_str() == id) {
-                        key.clone_from(&entry.id);
-                    }
-                }
-                if !lib.added.contains(&path) {
-                    lib.added.push(path);
-                }
-                lib.excluded.remove(&entry.id);
+                lib.apply_pick(&catalog.entries, old, &entry)?;
                 catalog.commit(root, browser, lib, true)?;
                 "已更新应用库"
             }

@@ -166,17 +166,9 @@ impl Workspace {
     }
 
     fn screen(&self, host: &Host<'_>) -> usize {
-        let b = self.browser.bounds();
-        let pt = POINT {
-            x: (b.left + b.right) / 2,
-            y: (b.top + b.bottom) / 2,
-        };
-        host.at(pt)
-            .or_else(|| {
-                host.screens
-                    .iter()
-                    .position(|s| s.display.id == self.monitor)
-            })
+        host.backdrop_screen(self.browser.bounds())
+            .or_else(|| host.screens.iter().position(|s| s.display.id == self.monitor))
+            .or_else(|| host.screens.iter().position(|s| s.display.primary))
             .unwrap_or(0)
     }
 
@@ -369,7 +361,7 @@ impl Workspace {
         self.publish_lyrics(host, index)?;
         self.browser.send(json!({"type":"page","page":if self.apps {"apps"} else {"settings"},"section":self.section}))?;
         if self.apps {
-            self.catalog.show(&self.browser)?;
+            self.catalog.show(&host.data_root, &self.browser)?;
         }
         Ok(())
     }
@@ -535,7 +527,7 @@ impl Workspace {
                             self.publish_layout(host, &host.screens[index])?;
                         }
                         if apps {
-                            self.catalog.show(&self.browser)?;
+                            self.catalog.show(&host.data_root, &self.browser)?;
                         }
                     }
                 }
