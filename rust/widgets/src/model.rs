@@ -544,6 +544,29 @@ impl State {
         }
         Ok(())
     }
+    pub(crate) fn add_link(&mut self, title: &str, url: &str) -> io::Result<()> {
+        let link = Link::from_fields(title, url)?;
+        self.edit(|data| {
+            if data.links.len() >= 60 {
+                return Err(io::Error::other("最多收藏 60 项"));
+            }
+            data.links.push(link);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn edit_link(
+        &mut self, index: usize, expected: &Link, title: &str, url: &str,
+    ) -> io::Result<()> {
+        let saved = Link::from_fields(title, url)?;
+        self.edit(|data| {
+            let selected = data.links.get_mut(index).filter(|current| *current == expected)
+                .ok_or_else(|| io::Error::other("收藏链接已更新，当前草稿已保留，请重新选择"))?;
+            *selected = saved;
+            Ok(())
+        })
+    }
+
     pub(crate) fn photo(&self, kind: WidgetKind) -> PathBuf {
         photo_path(&self.root, kind)
     }
@@ -642,6 +665,42 @@ pub(crate) fn illumination(timestamp: f64) -> (f64, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_bookmark_in_place_at_limit_and_persist_it_after_reopen() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut state = State::open(root.path())?;
+        state.data.links = vec![Link::from_fields("同名", "https://example.invalid/first")?; 59];
+        state.add_link("同名", "https://example.invalid/last")?;
+        let old = state.data.links[59].clone();
+        state.edit_link(59, &old, "  新标题  ", " https://example.invalid/new ")?;
+        assert_eq!(state.data.links.len(), 60);
+        assert_eq!(state.data.links[0].url, "https://example.invalid/first");
+        assert!(state.data.removed_link.is_none());
+        drop(state);
+        let reopened = State::open(root.path())?;
+        assert_eq!(reopened.data.links[59], Link::from_fields("新标题", "https://example.invalid/new")?);
+        Ok(())
+    }
+
+    #[test]
+    fn stale_or_invalid_bookmark_edit_is_atomic_and_preserves_existing_items() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut state = State::open(root.path())?;
+        state.add_link("同名", "https://example.invalid/first")?;
+        state.add_link("同名", "https://example.invalid/second")?;
+        let old = state.data.links[1].clone();
+        let before = fs::read(root.path().join("widgets.json"))?;
+        assert!(state.edit_link(0, &old, "错条目", "https://example.invalid/a").is_err());
+        assert!(state.edit_link(1, &old, "禁止", "file:///example").is_err());
+        assert!(state.edit_link(1, &old, &"题".repeat(61), "https://example.invalid/a").is_err());
+        assert_eq!(fs::read(root.path().join("widgets.json"))?, before);
+        assert_eq!(state.data.links[1], old);
+        state.edit_link(1, &old, "更新", "https://example.invalid/a")?;
+        assert!(state.edit_link(1, &old, "冲突", "https://example.invalid/b").is_err());
+        assert_eq!(state.data.links[1].title, "更新");
+        Ok(())
+    }
 
     #[test]
     fn bundled_skin_roster_matches_widget_and_desktop_entries() {

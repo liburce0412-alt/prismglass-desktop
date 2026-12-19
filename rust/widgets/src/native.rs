@@ -134,6 +134,13 @@ pub enum SidebarAction {
         title: String,
         url: String,
     },
+    EditLink {
+        index: usize,
+        previous_title: String,
+        previous_url: String,
+        title: String,
+        url: String,
+    },
     OpenLink(String),
     OpenLinkAt {
         index: usize,
@@ -1872,7 +1879,7 @@ impl Host {
                 return if x < 122.0 {
                     self.show_personal(personal::Page::Countdown)
                 } else {
-                    self.toggle(Kind::Calendar)
+                    self.handle(Command::Show(Kind::Calendar)).map(|_| ())
                 };
             }
             Kind::Bonsai if bottom => {
