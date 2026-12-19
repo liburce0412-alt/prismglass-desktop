@@ -9,6 +9,6 @@ pub use model::{
 };
 #[cfg(windows)]
 pub use native::{
-    FocusAction, PersonalPage, SidebarAction, WidgetHandle, WidgetOptions, open_clipboard_history,
-    start,
+    FocusAction, PersonalPage, PhotoChange, PhotoResult, SidebarAction, WidgetHandle, WidgetOptions,
+    choose_widget_photos, open_clipboard_history, start,
 };

@@ -320,6 +320,10 @@ pub(crate) struct Task {
 #[serde(default)]
 pub(crate) struct Data {
     pub(crate) layouts: BTreeMap<WidgetKind, Layout>,
+    // A batch's completed copies become readable together through one settings rename.
+    // Older profiles with fixed photo-N.source files need no conversion.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    photo_sources: BTreeMap<WidgetKind, String>,
     pub(crate) auto_hide: BTreeSet<WidgetKind>,
     pub(crate) layout_locked: bool,
     pub(crate) theme: Theme,
@@ -340,6 +344,7 @@ impl Default for Data {
     fn default() -> Self {
         Self {
             layouts: BTreeMap::new(),
+            photo_sources: BTreeMap::new(),
             auto_hide: BTreeSet::new(),
             layout_locked: false,
             theme: Theme::Sky,
@@ -372,7 +377,7 @@ pub fn widget_settings(root: &Path) -> io::Result<WidgetSettings> {
     let data = State::read(root)?;
     let mut photos = Vec::new();
     for kind in WidgetKind::PHOTOS {
-        let path = photo_path(root, kind);
+        let path = photo_path(root, &data, kind);
         if path.try_exists()? {
             photos.push((kind, path));
         }
@@ -389,7 +394,22 @@ pub fn widget_settings(root: &Path) -> io::Result<WidgetSettings> {
     })
 }
 
-fn photo_path(root: &Path, kind: WidgetKind) -> PathBuf {
+const PHOTO_PREFIX: &str = "photo-owned-";
+const PHOTO_SUFFIX: &str = ".source";
+const PHOTO_TOKEN: usize = 16;
+
+fn safe_photo_source(name: &str) -> bool {
+    name.strip_prefix(PHOTO_PREFIX)
+        .and_then(|suffix| suffix.strip_suffix(PHOTO_SUFFIX))
+        .is_some_and(|token| {
+            token.len() == PHOTO_TOKEN && token.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
+fn photo_path(root: &Path, data: &Data, kind: WidgetKind) -> PathBuf {
+    if let Some(name) = data.photo_sources.get(&kind) {
+        return root.join(name);
+    }
     root.join(format!(
         "photo-{}.source",
         kind.photo().expect("photo widget")
@@ -503,6 +523,12 @@ impl State {
                     || !data.hourglass.valid()
                     || !data.tide.valid()
                     || data.orb_choice > 2
+                    || data.photo_sources.iter().any(|(kind, name)| {
+                        kind.photo().is_none() || !safe_photo_source(name)
+                    })
+                    || data.photo_sources.len()
+                        != data.photo_sources.values().map(|name| name.to_ascii_lowercase())
+                            .collect::<BTreeSet<_>>().len()
                     // Preserve already-saved preview data. New entries obey
                     // the production FileShelf limit of 50 tasks.
                     || data.tasks.len() > 80
@@ -609,7 +635,79 @@ impl State {
     }
 
     pub(crate) fn photo(&self, kind: WidgetKind) -> PathBuf {
-        photo_path(&self.root, kind)
+        photo_path(&self.root, &self.data, kind)
+    }
+
+    #[cfg(any(test, windows))]
+    pub(crate) fn photo_slots_available(&self) -> io::Result<Vec<WidgetKind>> {
+        let mut slots = Vec::new();
+        for kind in WidgetKind::PHOTOS {
+            // An occupied path is never overwritten by Add, even if the
+            // corresponding picture is hidden, broken or not loaded yet.
+            match fs::symlink_metadata(self.photo(kind)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => slots.push(kind),
+                Err(e) => return Err(e),
+                Ok(_) => {}
+            }
+        }
+        Ok(slots)
+    }
+
+    #[cfg(any(test, windows))]
+    pub(crate) fn add_photos<T>(
+        &mut self,
+        paths: Vec<PathBuf>,
+        mut decode: impl FnMut(&Path) -> io::Result<(Vec<u8>, T)>,
+        layout: impl Fn(WidgetKind) -> Layout,
+    ) -> io::Result<Vec<(WidgetKind, T)>> {
+        use std::io::Write;
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let open = self.photo_slots_available()?;
+        if paths.len() > open.len() {
+            return Err(io::Error::other(format!(
+                "还可添加 {} 张照片，请减少选择数量。未添加任何照片。",
+                open.len()
+            )));
+        }
+
+        let mut staged = Vec::new();
+        for (n, (kind, path)) in open.into_iter().zip(paths).enumerate() {
+            let (bytes, raster) = decode(&path).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("第 {} 张照片未能导入：{e}。未添加任何照片。", n + 1),
+                )
+            })?;
+            let mut file = tempfile::Builder::new()
+                .prefix(PHOTO_PREFIX)
+                .suffix(PHOTO_SUFFIX)
+                .rand_bytes(PHOTO_TOKEN)
+                .tempfile_in(&self.root)?;
+            file.write_all(&bytes)?;
+            file.as_file().sync_all()?;
+            let name = file.path()
+                .file_name()
+                .and_then(|v| v.to_str())
+                .filter(|name| safe_photo_source(name))
+                .ok_or_else(|| io::Error::other("照片缓存名无效"))?
+                .to_owned();
+            staged.push((kind, name, file, raster));
+        }
+        // Only this commit publishes sources and visibility together. Staged
+        // copies are cleaned up on decode, write, or settings save failure.
+        self.edit(|data| {
+            for (kind, name, _, _) in &staged {
+                data.photo_sources.insert(*kind, name.clone());
+                data.layouts.entry(*kind).or_insert_with(|| layout(*kind)).visible = true;
+            }
+            Ok(())
+        })?;
+        Ok(staged.into_iter().map(|(kind, _, mut file, raster)| {
+            file.disable_cleanup(true);
+            (kind, raster)
+        }).collect())
     }
     pub(crate) fn notes(&self) -> PathBuf {
         self.root.join("随手记.txt")
@@ -876,6 +974,104 @@ mod tests {
         state.edit_link(1, &old, "更新", "https://example.invalid/a")?;
         assert!(state.edit_link(1, &old, "冲突", "https://example.invalid/b").is_err());
         assert_eq!(state.data.links[1].title, "更新");
+        Ok(())
+    }
+
+    #[test]
+    fn photo_batch_publishes_all_new_slots_once_and_reopens_with_legacy_photos() -> io::Result<()> {
+        use WidgetKind::{Photo, Photo2, Photo3, Photo4};
+        let root = tempfile::tempdir()?;
+        let mut state = State::open(root.path())?;
+        let legacy = state.photo(Photo);
+        let later_legacy = state.photo(Photo3);
+        fs::write(&legacy, b"existing hidden")?;
+        fs::write(&later_legacy, b"existing not loaded")?;
+        let previous = Layout { x: -420, y: 300, scale: 115, visible: false };
+        state.data.layouts.insert(Photo2, previous);
+        let selected = ["first", "second"].into_iter().map(PathBuf::from).collect();
+        let published = state.add_photos(selected, |path| {
+            let value = path.to_str().unwrap().as_bytes().to_vec();
+            Ok((value.clone(), value))
+        }, |_| Layout { x: 20, y: 30, scale: 100, visible: false })?;
+        assert_eq!(published, [(Photo2, b"first".to_vec()), (Photo4, b"second".to_vec())]);
+        assert_eq!(fs::read(legacy)?, b"existing hidden");
+        assert_eq!(fs::read(later_legacy)?, b"existing not loaded");
+        let shown = state.data.layouts[&Photo2];
+        assert_eq!((shown.x, shown.y, shown.scale, shown.visible), (previous.x, previous.y, previous.scale, true));
+        let settings = widget_settings(root.path())?;
+        assert_eq!(settings.visible, [Photo2, Photo4]);
+        assert_eq!(settings.photos.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(), [Photo, Photo2, Photo3, Photo4]);
+        let source = state.photo(Photo2);
+        assert!(safe_photo_source(source.file_name().unwrap().to_str().unwrap()));
+        drop(state);
+        let reopened = State::open(root.path())?;
+        assert_eq!(reopened.photo(Photo2), source);
+        assert_eq!(fs::read(reopened.photo(Photo2))?, b"first");
+        assert_eq!(fs::read(reopened.photo(Photo4))?, b"second");
+        Ok(())
+    }
+
+    #[test]
+    fn photo_batch_cancel_capacity_decode_and_save_failure_never_publish_a_partial_batch() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut state = State::open(root.path())?;
+        for kind in WidgetKind::PHOTOS.into_iter().take(4) {
+            fs::write(state.photo(kind), b"preserve")?;
+        }
+        state.save()?;
+        let settings_path = root.path().join("widgets.json");
+        let before = fs::read(&settings_path)?;
+        let layout = |_| Layout { x: 0, y: 0, scale: 100, visible: false };
+        let unexpected_decode = |_: &Path| -> io::Result<(Vec<u8>, ())> {
+            panic!("must not decode after cancellation/capacity check")
+        };
+        assert!(state.add_photos(vec![], |path| unexpected_decode(path), layout)?.is_empty());
+        assert!(state.add_photos(vec![PathBuf::from("fixture"); 3], |path| unexpected_decode(path), layout).is_err());
+
+        let mut selected = 0;
+        let failed = state.add_photos(vec![PathBuf::from("fixture"); 2], |_| {
+            selected += 1;
+            if selected < 2 { Ok((vec![1], ())) } else { Err(io::Error::other("invalid fixture")) }
+        }, layout);
+        assert!(failed.is_err());
+        assert_eq!(selected, 2);
+        assert_eq!(fs::read(&settings_path)?, before);
+        assert_eq!(widget_settings(root.path())?.photos.len(), 4);
+        let owned = || fs::read_dir(root.path()).unwrap().filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(PHOTO_PREFIX)).count();
+        assert_eq!(owned(), 0);
+
+        // Deliberately prevent the final settings replace without changing
+        // permissions of any existing user files or a real program profile.
+        fs::rename(&settings_path, root.path().join("old-fixture.json"))?;
+        fs::create_dir(&settings_path)?;
+        let failed = state.add_photos(vec![PathBuf::from("fixture"); 2], |_| Ok((vec![1], ())), layout);
+        assert!(failed.is_err());
+        assert!(state.data.layouts.is_empty());
+        assert_eq!(state.photo_slots_available()?.len(), 2);
+        assert_eq!(owned(), 0);
+        fs::remove_dir(&settings_path)?;
+        fs::rename(root.path().join("old-fixture.json"), &settings_path)?;
+        assert_eq!(fs::read(&settings_path)?, before);
+        for kind in WidgetKind::PHOTOS.into_iter().take(4) {
+            assert_eq!(fs::read(state.photo(kind))?, b"preserve");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn photo_batch_manifest_rejects_path_escape_and_shared_windows_file_names() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let selected = root.path().join("widgets.json");
+        for raw in [
+            br#"{"photo_sources":{"Photo":"../personal.jpg"}}"#.as_slice(),
+            br#"{"photo_sources":{"Photo":"photo-owned-Abc01234AbCdI123.source","Photo2":"photo-owned-abc01234abcdi123.source"}}"#,
+            br#"{"photo_sources":{"Clock":"photo-owned-Abc01234AbCdI123.source"}}"#,
+        ] {
+            fs::write(&selected, raw)?;
+            assert!(widget_settings(root.path()).is_err());
+            assert_eq!(fs::read(&selected)?, raw);
+        }
         Ok(())
     }
 

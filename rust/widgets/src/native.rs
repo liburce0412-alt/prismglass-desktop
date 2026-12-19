@@ -54,7 +54,7 @@ use crate::{
 };
 use canvas::{Canvas, Raster, error};
 use draw::{Frame, Media, Metrics};
-pub use platform::clipboard_history as open_clipboard_history;
+pub use platform::{clipboard_history as open_clipboard_history, pick_photos as choose_widget_photos};
 use platform::{Artwork, SystemReader, now, wide};
 
 const CLASS: PCWSTR = w!("PrismGlassNativeWidget");
@@ -167,6 +167,15 @@ pub enum SidebarAction {
     Water,
 }
 
+pub enum PhotoChange {
+    Add(Vec<PathBuf>),
+    Replace(Kind, PathBuf),
+    Remove(Kind),
+}
+
+/// The widget owner publishes only after decoding and a successful commit.
+pub type PhotoResult = io::Result<Option<String>>;
+
 enum Command {
     Backdrops,
     Manager,
@@ -193,6 +202,7 @@ enum Command {
     Motion(bool),
     Photo(Kind, PathBuf),
     RemovePhoto(Kind),
+    ManagePhotos(PhotoChange, mpsc::SyncSender<PhotoResult>),
     Media(Option<(Media, Artwork)>),
 }
 
@@ -367,6 +377,12 @@ impl WidgetHandle {
         }
         self.bus.post(Command::RemovePhoto(slot))
     }
+    pub fn change_photos(&self, change: PhotoChange) -> io::Result<mpsc::Receiver<PhotoResult>> {
+        let (done, receive) = mpsc::sync_channel(1);
+        self.bus.post(Command::ManagePhotos(change, done))?;
+        Ok(receive)
+    }
+
     pub fn wait(mut self) -> thread::Result<()> {
         self.thread.take().map_or(Ok(()), JoinHandle::join)
     }
@@ -1590,6 +1606,9 @@ impl Host {
             }
             Command::Photo(kind, path) => self.replace_photo(kind, path)?,
             Command::RemovePhoto(kind) => self.remove_photo(kind)?,
+            Command::ManagePhotos(change, done) => {
+                let _ = done.send(self.change_photos(change));
+            }
             Command::Media(value) => self.update_media(value),
         }
         Ok(())
@@ -1754,6 +1773,47 @@ impl Host {
         Ok(())
     }
 
+    fn change_photos(&mut self, change: PhotoChange) -> PhotoResult {
+        match change {
+            PhotoChange::Add(paths) => self.add_photos(paths),
+            PhotoChange::Replace(kind, path) => {
+                self.require_managed_photo(kind)?;
+                self.replace_photo(kind, path)?;
+                Ok(None)
+            }
+            PhotoChange::Remove(kind) => {
+                self.require_managed_photo(kind)?;
+                self.remove_photo(kind)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn require_managed_photo(&self, kind: Kind) -> io::Result<()> {
+        if kind.photo().is_none() || !self.state.photo(kind).try_exists()? {
+            return Err(io::Error::other("照片已移除，请刷新后重试"));
+        }
+        Ok(())
+    }
+
+    fn add_photos(&mut self, paths: Vec<PathBuf>) -> PhotoResult {
+        let cards = self.state.add_photos(paths, platform::photo_file, |kind| default_layout(kind, None))?;
+        let slots = cards.iter().map(|(kind, _)| *kind).collect::<Vec<_>>();
+        self.photos.extend(cards);
+        // The batch is already committed. Do not undo persisted files or
+        // invite a duplicate import if a window cannot be presented today.
+        let mut warning = None;
+        for kind in slots {
+            if let Err(error) = self.show(kind) {
+                warning = Some(format!("照片已添加；部分照片窗口未能显示：{error}"));
+            }
+        }
+        self.update_manager();
+        self.sync_coverage();
+        self.schedule();
+        Ok(warning)
+    }
+
     fn replace_photo(&mut self, kind: Kind, path: PathBuf) -> io::Result<()> {
         let (bytes, image) = platform::photo_file(&path)?;
         platform::store_photo(&self.state.photo(kind), &bytes)?;
@@ -1765,7 +1825,7 @@ impl Host {
     }
 
     fn choose_photo(&mut self, hwnd: HWND, kind: Kind) -> io::Result<()> {
-        if let Some(path) = platform::pick_photo(hwnd) {
+        if let Some(path) = platform::pick_photo(hwnd)? {
             self.replace_photo(kind, path)?;
         }
         Ok(())
