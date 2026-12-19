@@ -1,0 +1,70 @@
+name: Rust desktop candidate
+on:
+  pull_request:
+    branches: [codex/prismglass-desktop-rust]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RUST_TOOLCHAIN: stable-x86_64-pc-windows-gnu
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Select native GNU tools
+        run: |
+          $bin = 'C:\mingw64\bin','C:\msys64\mingw64\bin','C:\msys64\ucrt64\bin' | Where-Object {
+            (Test-Path "$_\gcc.exe") -and (Test-Path "$_\dlltool.exe") -and (Test-Path "$_\windres.exe")
+          } | Select-Object -First 1
+          if (!$bin) { throw 'Missing x64 MinGW' }
+          $bin >> $env:GITHUB_PATH
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+      - name: All Windows targets and focused interactive-free regressions
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tc = '+' + $env:RUST_TOOLCHAIN
+          cargo $tc check --locked --workspace --all-targets
+          cargo $tc test --locked --workspace --no-run
+          cargo $tc test --locked -p prismglass-desktop --bin prismglass-desktop -- status_bar::tests::
+          cargo $tc test --locked -p prismglass-weather --lib
+          node tests/TestWeatherPresentation.js
+          node tests/TestDockTransition.js
+          node tests/TestGlassOutlineMessages.js
+          python -B -m unittest discover -v -s rust/packaging -p test_portable_zip.py
+      - name: Package and exercise relocated candidate
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $compiler = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+          $out = Join-Path $env:RUNNER_TEMP 'rust-desktop-candidate'
+          ./rust/packaging/Build-Products.ps1 -Product Desktop -Toolchain $env:RUST_TOOLCHAIN -Iscc $compiler -Output $out -PortableDesktop
+          $dirs = @(Get-ChildItem -LiteralPath "$out/prismglass-desktop" -Directory)
+          if ($dirs.Count -ne 1) { throw 'Expected one bundle' }
+          $folder = $dirs[0].FullName
+          $r = (Get-Content -LiteralPath "$folder/manifest.json" -Raw | ConvertFrom-Json).release
+          $export = New-Item -ItemType Directory -Path "$out/export"
+          $zip = Join-Path $export ("PrismGlass-Desktop-{0}-{1}-x64.zip" -f $r.version,$r.build)
+          python rust/packaging/portable_zip.py $folder $zip
+          $moved = Join-Path $env:RUNNER_TEMP 'relocated desktop preview'
+          Expand-Archive -LiteralPath $zip -DestinationPath $moved
+          $actual = (& "$moved/prismglass-desktop-launcher.exe" --build-info | Out-String) | ConvertFrom-Json
+          if ($actual.product -cne $r.product -or $actual.version -cne $r.version -or $actual.build -cne $r.build) { throw 'Relocated launcher identity mismatch' }
+          $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          [ordered]@{commit=$env:GITHUB_SHA; release=$actual; archive=(Split-Path -Leaf $zip); sha256=$sha; check='Relocated launcher build info, not interactive parity'} | ConvertTo-Json | Set-Content "$export/candidate.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrismGlass-Rust-desktop-preview
+          path: ${{ runner.temp }}/rust-desktop-candidate/export/
+          if-no-files-found: error
+          retention-days: 14
