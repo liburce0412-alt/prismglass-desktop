@@ -43,6 +43,10 @@ jobs:
           python -B rust/desktop/tests/test_material_pixels.py
           python -B rust/desktop/tests/test_editor_pause.py
   candidate:
+    # A portable failure must not hide native/installer diagnostics, but a
+    # downloadable candidate requires BOTH jobs and every native gate to pass.
+    needs: portable
+    if: "${{ !cancelled() }}"
     runs-on: windows-2022
     timeout-minutes: 90
     defaults:
@@ -60,6 +64,7 @@ jobs:
         with:
           node-version: '22'
       - name: Select native GNU tools
+        id: toolchain
         run: |
           $candidates = @('C:\mingw64\bin','C:\msys64\mingw64\bin','C:\msys64\ucrt64\bin')
           $candidates += @(Get-Command gcc.exe -CommandType Application -All -ErrorAction SilentlyContinue | ForEach-Object { Split-Path $_.Source })
@@ -100,6 +105,7 @@ jobs:
             @('prismglass-launch','--lib','','windows::revoking_desktop_updates_stops_an_inflight_synthetic_payload'),
             @('prismglass-launch','--lib','','windows::fixture_lifecycle::synthetic_candidate_requires_readiness_and_valid_assets'),
             @('prismglass-widgets','--lib','','native::native_tests::year_dots_calendar_button_opens_without_toggling_an_existing_calendar_off'),
+            @('prismglass-widgets','--lib','','model::tests::widget_config_replacement_retries_real_share_conflicts_without_losing_flushed_data'),
             @('prismglass-widgets','--lib','','native::native_tests::all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads'),
             @('prismglass-widgets','--lib','','native::native_tests::year_dots_reports_calendar_and_its_physical_center_to_the_sidebar_owner'),
             @('prismglass-desktop','--bin','prismglass-desktop','host::sidebars::web::tests::calendar_uses_the_programmatic_left_sidebar_page_only'),
@@ -108,19 +114,32 @@ jobs:
             @('prismglass-widgets','--lib','','native::native_tests::restored_static_widget_has_a_frame_and_repeated_sync_leaves_settings_at_rest')
           )
           $discovered = @{}
+          $failed = [System.Collections.Generic.List[string]]::new()
           foreach ($case in $cases) {
             $sel = @($case[1]); if ($case[2]) { $sel += $case[2] }
             $pkg = $case[0]; $name = $case[3]
             $key = $pkg + ":" + ($sel -join ":")
-            if (!$discovered.ContainsKey($key)) { $discovered[$key] = @(cargo $tc test --locked -p $pkg @sel -- --list) }
-            $listed = $discovered[$key]
-            if ($listed -cnotcontains "${name}: test") { throw "Missing native regression: $name" }
-            if ($name -ceq 'native::native_tests::all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads') {
-              cargo $tc test --locked -p $pkg @sel -- $name --exact --nocapture
-            } else {
-              cargo $tc test --locked -p $pkg @sel -- $name --exact
+            try {
+              if (!$discovered.ContainsKey($key)) {
+                $listed = @(cargo $tc test --locked -p $pkg @sel -- --list)
+                if ($LASTEXITCODE -ne 0) { throw "Native test enumeration returned $LASTEXITCODE" }
+                $discovered[$key] = $listed
+              }
+              if ($discovered[$key] -cnotcontains "${name}: test") { throw "Expected exact native test not present: $name" }
+              $flags = @('--exact')
+              if ($name -ceq 'native::native_tests::all_24_widget_lifecycles_show_hide_show_and_restore_without_screen_reads') { $flags += '--nocapture' }
+              cargo $tc test --locked -p $pkg @sel -- $name @flags
+              if ($LASTEXITCODE -ne 0) { throw "Native test returned $LASTEXITCODE" }
+            } catch {
+              $failed.Add("${pkg}: ${name}")
+              Write-Host "::error::Native regression ${name}: $($_.Exception.Message)"
             }
           }
+          if ($failed.Count) { throw ("Failed native regressions: " + ($failed -join '; ')) }
+      - name: Validate layout, weather, dock, glass and portable archive contracts
+        if: "${{ !cancelled() && steps.toolchain.outcome == 'success' }}"
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           ./rust/desktop/tests/TestHarnessLayout.ps1
           node tests/TestWeatherPresentation.js
           node tests/TestDockTransition.js
@@ -128,6 +147,7 @@ jobs:
           python -B -m unittest discover -v -s rust/packaging -p test_portable_zip.py
       - name: Package and exercise relocated candidate
         id: package
+        if: "${{ !cancelled() && steps.toolchain.outcome == 'success' }}"
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $compiler = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
@@ -155,6 +175,7 @@ jobs:
           if ($setupSha -cne (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash) { throw 'Installer copy changed' }
           [ordered]@{commit=$env:GITHUB_SHA; release=$actual; archive=(Split-Path -Leaf $zip); sha256=$sha; setup=$file.Name; setupSha256=$setupSha; check='Relocated launcher build info, not interactive parity'} | ConvertTo-Json | Set-Content "$export/candidate.json"
       - name: Verify isolated fresh install, shortcut target, hashes and uninstall
+        if: "${{ !cancelled() && steps.package.outcome == 'success' }}"
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'Disposable GitHub-hosted Windows runner required' }
@@ -173,6 +194,7 @@ jobs:
         if: "${{ !cancelled() && steps.package.outcome == 'success' }}"
         run: ./rust/validation/Test-InstallerShortcut.ps1
       - uses: actions/upload-artifact@v4
+        if: "${{ success() && needs.portable.result == 'success' }}"
         with:
           name: PrismGlass-Rust-desktop-preview
           path: ${{ runner.temp }}/rust-desktop-candidate/export/
